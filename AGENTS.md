@@ -19,9 +19,9 @@
 
 ## graphify
 
-이 프로젝트의 지식 그래프와 모든 Graphify 캐시는 `.graphify/Seal_plus_ko/graphify-out/`에 둡니다.
+이 프로젝트의 지식 그래프와 모든 Graphify 캐시는 `.tools/.graphify`에 둡니다.
 
 - 코드베이스 질문은 이 위치에 `graph.json`이 있으면 Graphify로 먼저 조회합니다.
-- PowerShell에서 Graphify 명령을 실행할 때마다 먼저 `$env:GRAPHIFY_OUT = ".graphify/Seal_plus_ko/graphify-out"`를 설정합니다. 이 설정은 현재 셸에만 적용됩니다.
+- PowerShell에서 Graphify 명령을 실행할 때마다 먼저 `$env:GRAPHIFY_OUT = ".tools/.graphify"`를 설정합니다. 이 설정은 현재 셸에만 적용됩니다.
 - 소스 변경 후 그래프를 갱신할 때도 같은 설정을 한 뒤 `graphify update .`를 실행합니다.
-- 출력, 캐시, 조회에 저장소 루트의 `graphify-out/`이나 전역 그래프 경로를 사용하지 않습니다.
+- 출력, 캐시, 조회에 저장소 루트의 `.graphify/`, `graphify-out/`이나 전역 그래프 경로를 사용하지 않습니다.
