@@ -15,6 +15,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,9 +23,13 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.junkfood.seal.R
 import com.junkfood.seal.ui.common.AsyncImageImpl
 import com.junkfood.seal.util.toFileSizeText
@@ -133,21 +138,41 @@ fun MediaListItem(
 }
 
 @Composable
-/** MediaImage에 필요한 파일 표시와 사용자 동작을 연결합니다. */
+/** MediaImage에 필요한 파일 표시와 다운샘플링된 썸네일 로딩을 연결합니다. */
 fun MediaImage(
     modifier: Modifier = Modifier,
     imageModel: String,
     isAudio: Boolean = false,
     contentDescription: String? = null,
 ) {
-    AsyncImageImpl(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .aspectRatio(if (isAudio) 4f else 16f / 9f)
-                .clip(MaterialTheme.shapes.extraSmall),
-        model = imageModel,
+    val imageModifier = modifier
+        .fillMaxWidth()
+        .aspectRatio(if (isAudio) 4f else 16f / 9f)
+        .clip(MaterialTheme.shapes.extraSmall)
+    if (LocalInspectionMode.current) {
+        AsyncImageImpl(
+            modifier = imageModifier,
+            model = imageModel,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+        )
+        return
+    }
+    val context = LocalContext.current
+    // 수천 장의 로컬 고해상도 이미지를 원본 크기로 디코딩하지 않도록 썸네일 해상도와 RGB_565를 고정합니다.
+    val request = remember(context, imageModel) {
+        ImageRequest.Builder(context)
+            .data(imageModel)
+            .size(640, 360)
+            .precision(Precision.INEXACT)
+            .allowRgb565(true)
+            .crossfade(150)
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = contentDescription,
+        modifier = imageModifier,
         contentScale = ContentScale.Crop,
     )
 }

@@ -7,14 +7,9 @@ import com.junkfood.seal.ui.page.downloadv2.configure.*
 import com.plugin.compatibility.CookieOptions
 import com.plugin.compatibility.MediaSettingsButton
 import com.plugin.compatibility.DownloadAllChip
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,20 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.VideoFile
-import androidx.compose.material.icons.outlined.Cancel
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.SettingsSuggest
 import androidx.compose.material.icons.outlined.VideoFile
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,13 +48,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.junkfood.seal.R
-import com.junkfood.seal.ui.component.OutlinedButtonWithIcon
 import com.junkfood.seal.ui.component.SingleChoiceChip
 import com.junkfood.seal.ui.component.SingleChoiceSegmentedButton
 import com.junkfood.seal.ui.component.VideoFilterChip
-import com.plugin.compatibility.ActionButton.Download
-import com.plugin.compatibility.ActionButton.FetchInfo
-import com.plugin.compatibility.ActionButton.StartTask
 import com.junkfood.seal.ui.page.settings.format.AudioQuickSettingsDialog
 import com.junkfood.seal.ui.page.settings.format.VideoQuickSettingsDialog
 import com.junkfood.seal.util.AUDIO_CONVERSION_FORMAT
@@ -400,113 +384,6 @@ internal fun Custom(
         onClick = onClick,
     )
 }
-
-private enum class ActionButton {
-    FetchInfo,
-    Download,
-    StartTask,
-}
-
-@Composable
-/** ActionButton.Icon의 독립 플러그인 처리를 제공합니다. */
-private fun ActionButton.Icon() {
-    Icon(
-        imageVector =
-            when (this) {
-                FetchInfo -> Icons.AutoMirrored.Filled.ArrowForward
-                Download -> Icons.Outlined.FileDownload
-                StartTask -> Icons.Filled.DownloadDone
-            },
-        contentDescription = null,
-        modifier = Modifier.size(18.dp),
-    )
-}
-
-@Composable
-/** ActionButton.Label의 독립 플러그인 처리를 제공합니다. */
-private fun ActionButton.Label() {
-    Text(
-        stringResource(
-            when (this) {
-                FetchInfo -> R.string.proceed
-                Download -> R.string.download
-                StartTask -> R.string.start
-            }
-        ),
-        modifier = Modifier.padding(start = 8.dp),
-    )
-}
-
-@Composable
-/** ActionButtons의 독립 플러그인 처리를 제공합니다. */
-private fun ActionButtons(
-    modifier: Modifier = Modifier,
-    canProceed: Boolean,
-    selectedType: DownloadType?,
-    useFormatSelection: Boolean,
-    onCancel: () -> Unit,
-    onFetchInfo: () -> Unit,
-    onDownload: () -> Unit,
-    onTaskStart: () -> Unit,
-) {
-    val action =
-        if (selectedType == Command) {
-            StartTask
-        } else if (selectedType == Playlist || useFormatSelection) {
-            FetchInfo
-        } else {
-            Download
-        }
-
-    val state = rememberLazyListState()
-    LazyRow(
-        modifier = modifier.fillMaxWidth().padding(top = 12.dp),
-        horizontalArrangement = Arrangement.End,
-        state = state,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        item {
-            OutlinedButtonWithIcon(
-                modifier = Modifier.padding(horizontal = 12.dp),
-                onClick = onCancel,
-                icon = Icons.Outlined.Cancel,
-                text = stringResource(R.string.cancel),
-            )
-        }
-        item {
-            Button(
-                modifier = Modifier,
-                onClick = {
-                    when (action) {
-                        FetchInfo -> onFetchInfo()
-                        Download -> onDownload()
-                        StartTask -> onTaskStart()
-                    }
-                },
-                contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                enabled = canProceed,
-            ) {
-                AnimatedContent(
-                    targetState = action,
-                    label = "",
-                    transitionSpec = {
-                        (fadeIn(animationSpec = tween(220, delayMillis = 90))).togetherWith(
-                            fadeOut(animationSpec = tween(90))
-                        )
-                    },
-                ) { action ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        action.Icon()
-                        action.Label()
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-/** 추가 설정의 접힌 제목을 표시하는 원본 구성요소입니다. */
 
 /** 이미지 유형과 해상도를 공유 데이터 설정에 반영합니다. */
 @Composable

@@ -2,6 +2,7 @@ package com.plugin.runtime
 
 import com.plugin.compatibility.copyPreservingPluginOptions
 import com.plugin.compatibility.useWebsiteFolder
+import com.plugin.compatibility.downloadErrorReport
 import android.app.PendingIntent
 import android.content.Context
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -135,7 +136,7 @@ internal class BaselineTaskWorker(
                             title = viewState.title,
                             textId = R.string.download_error_msg,
                             notificationId = notificationId,
-                            report = throwable.stackTraceToString(),
+                            report = downloadErrorReport(throwable, url),
                         )
                     }
             }
@@ -212,7 +213,7 @@ internal class BaselineTaskWorker(
                             title = viewState.title,
                             textId = R.string.fetch_info_error_msg,
                             notificationId = notificationId,
-                            report = throwable.stackTraceToString(),
+                            report = downloadErrorReport(throwable, url),
                         )
                     }
             }
@@ -300,7 +301,7 @@ internal class BaselineTaskWorker(
                             title = viewState.title,
                             textId = R.string.fetch_info_error_msg,
                             notificationId = notificationId,
-                            report = throwable.stackTraceToString(),
+                            report = downloadErrorReport(throwable, url),
                         )
                     }
                     .onSuccess {

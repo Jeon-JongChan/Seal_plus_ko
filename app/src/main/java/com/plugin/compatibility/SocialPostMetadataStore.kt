@@ -27,36 +27,51 @@ object SocialPostMetadataPreferences {
     private const val KEY_SHOW_HASHTAGS = "plugin_post_info_show_hashtags"
 
     private val mmkv by lazy { runCatching { MMKV.mmkvWithID("social_post_metadata_prefs") }.getOrNull() }
+    // 목록 스크롤 중 카드마다 MMKV JNI를 반복 호출하지 않도록 표시 옵션을 메모리에 캐시합니다.
+    @Volatile private var cachedProfile: Boolean? = null
+    @Volatile private var cachedAuthor: Boolean? = null
+    @Volatile private var cachedText: Boolean? = null
+    @Volatile private var cachedHashtags: Boolean? = null
 
     /** 계정주 프로필 사진 표시 여부 (기본값: true) */
     var showProfile: Boolean
-        get() = mmkv?.decodeBool(KEY_SHOW_PROFILE, true) ?: true
-        set(value) { mmkv?.encode(KEY_SHOW_PROFILE, value) }
+        get() = cachedProfile ?: (mmkv?.decodeBool(KEY_SHOW_PROFILE, true) ?: true).also { cachedProfile = it }
+        set(value) { cachedProfile = value; mmkv?.encode(KEY_SHOW_PROFILE, value) }
 
     /** 계정명(@username) 표시 여부 (기본값: true) */
     var showAuthor: Boolean
-        get() = mmkv?.decodeBool(KEY_SHOW_AUTHOR, true) ?: true
-        set(value) { mmkv?.encode(KEY_SHOW_AUTHOR, value) }
+        get() = cachedAuthor ?: (mmkv?.decodeBool(KEY_SHOW_AUTHOR, true) ?: true).also { cachedAuthor = it }
+        set(value) { cachedAuthor = value; mmkv?.encode(KEY_SHOW_AUTHOR, value) }
 
     /** 게시글 본문 텍스트 표시 여부 (기본값: true) */
     var showText: Boolean
-        get() = mmkv?.decodeBool(KEY_SHOW_TEXT, true) ?: true
-        set(value) { mmkv?.encode(KEY_SHOW_TEXT, value) }
+        get() = cachedText ?: (mmkv?.decodeBool(KEY_SHOW_TEXT, true) ?: true).also { cachedText = it }
+        set(value) { cachedText = value; mmkv?.encode(KEY_SHOW_TEXT, value) }
 
     /** 해시태그 표시 여부 (기본값: true) */
     var showHashtags: Boolean
-        get() = mmkv?.decodeBool(KEY_SHOW_HASHTAGS, true) ?: true
-        set(value) { mmkv?.encode(KEY_SHOW_HASHTAGS, value) }
+        get() = cachedHashtags ?: (mmkv?.decodeBool(KEY_SHOW_HASHTAGS, true) ?: true).also { cachedHashtags = it }
+        set(value) { cachedHashtags = value; mmkv?.encode(KEY_SHOW_HASHTAGS, value) }
 }
 
 /** MMKV 기반의 소셜 게시글 메타데이터 저장소입니다. */
 object SocialPostMetadataStore {
-    private val mmkv get() = runCatching { TemporarySession.storage("social_post_metadata") }.getOrNull()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val memoryCache = mutableStateMapOf<String, SocialPostMetadata>()
+    // 부재 키도 캐시하고 Compose 스냅샷 쓰기는 save에서만 수행해 스크롤 중 연쇄 재구성을 막습니다.
+    private val missingSentinel = Any()
+    private val diskCache = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val liveUpdates = mutableStateMapOf<String, SocialPostMetadata>()
+    @Volatile private var cachedStorage: MMKV? = null
+
+    /** 현재 세션의 MMKV 인스턴스를 캐시해 반복 조회의 잠금을 줄입니다. */
+    private fun storage(): MMKV? = cachedStorage ?: runCatching { TemporarySession.storage("social_post_metadata") }.getOrNull()?.also { cachedStorage = it }
 
     /** 저장소 전환 시 열린 게시글도 이전 세션 자료를 재사용하지 않습니다. */
-    fun clearMemory() { Snapshot.withMutableSnapshot { memoryCache.clear() } }
+    fun clearMemory() {
+        cachedStorage = null
+        diskCache.clear()
+        Snapshot.withMutableSnapshot { liveUpdates.clear() }
+    }
 
     /** 기존 플랫폼 식별자를 재사용하며 게시글 페이지 해시만 제외합니다. */
     private fun normalizeKey(urlOrKey: String): String {
@@ -128,21 +143,30 @@ object SocialPostMetadataStore {
     fun save(metadata: SocialPostMetadata) {
         if (metadata.postUrl.isBlank()) return
         val key = normalizeKey(metadata.postUrl)
+        val previous = diskCache[key]
+        if (previous === metadata || previous == metadata) return
+        diskCache[key] = metadata
         // 네트워크 조회가 끝나면 이미 열린 카드도 같은 게시글의 최신 값을 다시 표시합니다.
-        Snapshot.withMutableSnapshot { memoryCache[key] = metadata }
-        mmkv?.encode(key, json.encodeToString(metadata))
+        Snapshot.withMutableSnapshot { liveUpdates[key] = metadata }
+        storage()?.encode(key, json.encodeToString(metadata))
     }
 
     /** 게시글 URL 또는 고유 키에 해당하는 메타데이터를 조회합니다. */
-    @Synchronized
     fun get(urlOrKey: String): SocialPostMetadata? {
         if (urlOrKey.isBlank()) return null
         val key = normalizeKey(urlOrKey)
-        memoryCache[key]?.let { return it }
-        val raw = mmkv?.decodeString(key) ?: return null
-        return runCatching {
-            json.decodeFromString<SocialPostMetadata>(raw).also { metadata -> Snapshot.withMutableSnapshot { memoryCache[key] = metadata } }
-        }.getOrNull()
+        liveUpdates[key]?.let { return it }
+        val cached = diskCache[key]
+        if (cached != null) return if (cached === missingSentinel) null else cached as SocialPostMetadata
+        val kv = storage() ?: return null
+        val raw = kv.decodeString(key)
+        if (raw == null) {
+            diskCache[key] = missingSentinel
+            return null
+        }
+        val decoded = runCatching { json.decodeFromString<SocialPostMetadata>(raw) }.getOrNull()
+        diskCache[key] = decoded ?: missingSentinel
+        return decoded
     }
 }
 

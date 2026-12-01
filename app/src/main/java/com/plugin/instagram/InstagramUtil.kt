@@ -39,6 +39,7 @@ import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 
 /** 로그인 쿠키 사용을 명시적으로 선택한 경우에만 인스타그램 API에 쿠키를 전달합니다. */
 object InstagramUtil {
@@ -492,6 +493,36 @@ object InstagramUtil {
             }
             .getOrDefault(false)
 
+    /** 파일 잠금을 해제한 뒤 게시물을 재조회할 수 있도록 만료 응답을 구분합니다. */
+    private class ExpiredImageResponse(code: Int) : IllegalStateException(
+        context.getString(R.string.loc_image_download_failed, code)
+    )
+
+    /** 이미지 응답과 취소 등록의 수명을 묶고 만료 응답을 호출부에 전달합니다. */
+    private fun <T> withImageResponse(
+        media: InstagramMedia,
+        preferences: DownloadUtil.DownloadPreferences,
+        taskId: String,
+        consume: (Response) -> T,
+    ): T {
+        val call = clientFor(preferences).newCall(
+            Request.Builder().url(media.url)
+                .header("User-Agent", preferences.userAgentString.ifBlank { USER_AGENT })
+                .build()
+        )
+        calls[taskId] = call
+        return try {
+            call.execute().use { response ->
+                // 속도 제한·서버 장애는 추가 게시물 요청으로 악화시키지 않습니다.
+                if (media.platform == "instagram" && response.code in setOf(401, 403, 404, 410))
+                    throw ExpiredImageResponse(response.code)
+                consume(response)
+            }
+        } finally {
+            calls.remove(taskId, call)
+        }
+    }
+
     /** 만료될 수 있는 CDN 주소를 재조회하고 선택한 이미지는 안전하게 저장합니다. */
     suspend fun download(
         media: InstagramMedia,
@@ -505,65 +536,55 @@ object InstagramUtil {
                 val current = if (safeMediaUrl(media.url)) media else
                     fetch(media.postUrl, preferences, taskId).firstOrNull { it.id == media.id }
                         ?: error(com.junkfood.seal.App.context.getString(R.string.loc_instagram_selected_missing))
-                val info = current.copy(pageIndex = media.pageIndex, pageCount = media.pageCount).videoInfo()
                 val taskContext = currentCoroutineContext()
-                /** 새 파일과 중복 재사용 파일 모두 실제 화질 및 게시물 페이지 수를 갱신합니다. */
-                fun recordImages(paths: List<String>) {
-                    if (!preferences.privateMode) paths.forEach { path ->
-                        kotlinx.coroutines.runBlocking {
-                            com.plugin.compatibility.PluginMediaMetadataStore.save(
-                                path,
-                                postPageIndex = info.postPageIndex,
-                                postPageCount = info.postPageCount,
-                            )
-                            com.plugin.compatibility.PluginDatabaseUtil.insertInfoImmediately(DownloadedVideoInfo(0, current.title, current.author,
-                                info.webpageUrl!!, current.thumbnail, path, info.extractorKey))
+                /** 파일별 잠금 안에서 기존 파일 재사용·전송·검증·저장·이력 기록을 완료합니다. */
+                fun save(current: InstagramMedia): List<String> {
+                    taskContext.ensureActive()
+                    val info = current.copy(pageIndex = media.pageIndex, pageCount = media.pageCount).videoInfo()
+                    /** 새 파일과 중복 재사용 파일 모두 실제 화질 및 게시물 페이지 수를 갱신합니다. */
+                    fun recordImages(paths: List<String>) {
+                        if (!preferences.privateMode) paths.forEach { path ->
+                            kotlinx.coroutines.runBlocking {
+                                com.plugin.compatibility.PluginMediaMetadataStore.save(
+                                    path,
+                                    postPageIndex = info.postPageIndex,
+                                    postPageCount = info.postPageCount,
+                                )
+                                com.plugin.compatibility.PluginDatabaseUtil.insertInfoImmediately(DownloadedVideoInfo(0, current.title, current.author,
+                                    info.webpageUrl!!, current.thumbnail, path, info.extractorKey))
+                            }
                         }
                     }
-                }
-                MediaLibrary.withDownloadLock(MediaRules.identity(info.webpageUrl!!)) {
-                    val existing = MediaLibrary.findExisting(info, preferences)
-                    if (existing.isNotEmpty() && current.image)
-                        return@withDownloadLock if (preferences.privateMode) emptyList()
-                        else existing.also { recordImages(it) }
-                    if (!current.image)
-                        return@withDownloadLock DownloadUtil.downloadVideo(
-                                videoInfo = info,
-                                taskId = taskId,
-                                downloadPreferences =
-                                    preferences.copyPreservingPluginOptions { copy(
-                                        cookies = false,
-                                        newTitle = info.title,
-                                        downloadPlaylist = false,
-                                        subdirectoryPlaylistTitle = false,
-                                        subdirectoryExtractor = preferences.useWebsiteFolder(image = false),
-                                    ) },
-                                progressCallback = progress,
-                            )
-                            .getOrThrow()
-                    val defaultRoot = if (preferences.sdcard) context.getSdcardTempDir(current.id)
-                        else File(if (preferences.privateDirectory) App.privateDownloadDir else App.videoDownloadDir)
-                    val root = com.plugin.compatibility.DownloadFolders.outputRoot(preferences, defaultRoot)
-                    val platformName = if (current.platform == "tiktok") "TikTok" else "Instagram"
-                    // 원본 웹사이트 설정이 켜지고 이미지가 적용 대상일 때만 플랫폼 폴더를 만듭니다.
-                    val base = if (preferences.useWebsiteFolder(image = true)) root.resolve(platformName) else root
-                    val directory = if (preferences.selectedFolder != null || preferences.imageFolderName.isBlank()) base
-                        else base.resolve(MediaRules.folderName(preferences.imageFolderName, "Images"))
-                    check(directory.isDirectory || directory.mkdirs()) { com.junkfood.seal.App.context.getString(R.string.loc_image_folder_create_failed) }
-                    val call =
-                        clientFor(preferences)
-                            .newCall(
-                                Request.Builder()
-                                    .url(current.url)
-                                    .header(
-                                        "User-Agent",
-                                        preferences.userAgentString.ifBlank { USER_AGENT },
-                                    )
-                                    .build()
-                            )
-                    calls[taskId] = call
-                    try {
-                        call.execute().use { response ->
+                    return MediaLibrary.withDownloadLock(MediaRules.identity(info.webpageUrl!!)) {
+                        val existing = MediaLibrary.findExisting(info, preferences)
+                        if (existing.isNotEmpty() && current.image)
+                            return@withDownloadLock if (preferences.privateMode) emptyList()
+                            else existing.also { recordImages(it) }
+                        if (!current.image)
+                            return@withDownloadLock DownloadUtil.downloadVideo(
+                                    videoInfo = info,
+                                    taskId = taskId,
+                                    downloadPreferences =
+                                        preferences.copyPreservingPluginOptions { copy(
+                                            cookies = false,
+                                            newTitle = info.title,
+                                            downloadPlaylist = false,
+                                            subdirectoryPlaylistTitle = false,
+                                            subdirectoryExtractor = preferences.useWebsiteFolder(image = false),
+                                        ) },
+                                    progressCallback = progress,
+                                )
+                                .getOrThrow()
+                        val defaultRoot = if (preferences.sdcard) context.getSdcardTempDir(current.id)
+                            else File(if (preferences.privateDirectory) App.privateDownloadDir else App.videoDownloadDir)
+                        val root = com.plugin.compatibility.DownloadFolders.outputRoot(preferences, defaultRoot)
+                        val platformName = if (current.platform == "tiktok") "TikTok" else "Instagram"
+                        // 원본 웹사이트 설정이 켜지고 이미지가 적용 대상일 때만 플랫폼 폴더를 만듭니다.
+                        val base = if (preferences.useWebsiteFolder(image = true)) root.resolve(platformName) else root
+                        val directory = if (preferences.selectedFolder != null || preferences.imageFolderName.isBlank()) base
+                            else base.resolve(MediaRules.folderName(preferences.imageFolderName, "Images"))
+                        check(directory.isDirectory || directory.mkdirs()) { com.junkfood.seal.App.context.getString(R.string.loc_image_folder_create_failed) }
+                        withImageResponse(current, preferences, taskId) { response ->
                             check(response.isSuccessful) { com.junkfood.seal.App.context.getString(R.string.loc_image_download_failed, response.code) }
                             val body = response.body ?: error(com.junkfood.seal.App.context.getString(R.string.loc_image_response_empty))
                             val extension =
@@ -638,9 +659,22 @@ object InstagramUtil {
                             recordImages(paths)
                             paths
                         }
-                    } finally {
-                        calls.remove(taskId, call)
                     }
+                }
+                try {
+                    save(current)
+                } catch (expired: ExpiredImageResponse) {
+                    // ReentrantLock 안에서는 코루틴을 중단하지 않고, 응답·잠금을 해제한 뒤 한 번만 조회합니다.
+                    val refreshed = try {
+                        fetch(media.postUrl, preferences, taskId).firstOrNull { it.id == media.id && it.image }
+                            ?: error(context.getString(R.string.loc_instagram_selected_missing))
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (failure: Exception) {
+                        expired.addSuppressed(failure)
+                        throw expired
+                    }
+                    save(refreshed)
                 }
             }
         }

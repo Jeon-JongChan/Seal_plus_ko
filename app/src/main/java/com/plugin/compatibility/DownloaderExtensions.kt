@@ -42,8 +42,18 @@ internal fun Map<Task, Task.State>.isDuplicateOf(task: Task): Boolean = any { (o
 internal fun PluginTaskDownloader.putBatch(tasks: Map<Task, Task.State>) {
         val states = getTaskStateMap()
         val snapshot = states.toMap()
+        // 기존 활성 작업 ID를 한 번만 집합으로 색인해 다중 페이지 등록의 O(M*N) 중복 탐색을 없앱니다.
+        val activeIds = HashSet<String>(snapshot.size * 2)
+        for ((old, state) in snapshot) {
+            val active = when (val s = state.downloadState) {
+                is DownloadState.Error, is DownloadState.Canceled -> false
+                is Completed -> !s.missing
+                else -> true
+            }
+            if (active) activeIds.add(old.id)
+        }
         // 갱신된 CDN 주소가 달라도 같은 작업 ID는 교체하고 이미 실행 중인 작업은 유지합니다.
-        val pending = tasks.filterKeys { task -> !snapshot.isDuplicateOf(task) }
+        val pending = tasks.filterKeys { task -> task.id !in activeIds }
         if (pending.isEmpty() && tasks.isNotEmpty()) {
             ToastUtil.makeToastSuspend(App.context.getString(R.string.loc_task_duplicate))
             return
@@ -84,10 +94,18 @@ fun Task.State.withoutCompletedFile(path: String): Task.State {
     )
 }
 
-    /** 지정한 게시물만 복구하며 명시적 전체 호출 외에는 화면 밖 파일을 열지 않습니다. */
-    suspend fun PluginTaskDownloader.refreshCompletedFiles(post: String? = null) {
-        val tasks = getTaskStateMap().toMap().filter { (task,state) ->
-            state.downloadState is Completed && (post == null || QueueMedia.postKey(task) == post)
+    /** 지정한 게시물만 복구하며 이미 색인된 구성원이 있으면 전체 대기열(5,000+건)을 다시 복사하지 않습니다. */
+    suspend fun PluginTaskDownloader.refreshCompletedFiles(post: String? = null, members: List<Task>? = null) {
+        val stateMap = getTaskStateMap()
+        val tasks = if (members != null) {
+            members.mapNotNull { task ->
+                val state = stateMap[task]
+                if (state?.downloadState is Completed) task to state else null
+            }
+        } else {
+            stateMap.toMap().entries.mapNotNull { (task, state) ->
+                if (state.downloadState is Completed && (post == null || QueueMedia.postKey(task) == post)) task to state else null
+            }
         }
         if (tasks.isEmpty()) return
         tasks.forEach { (task, state) ->

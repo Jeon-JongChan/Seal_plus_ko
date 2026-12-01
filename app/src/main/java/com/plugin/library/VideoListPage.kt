@@ -134,6 +134,18 @@ fun DownloadedVideoInfo.filterByExtractor(extractor: String?): Boolean {
 
 private const val TAG = "VideoListPage"
 
+/** 이력 화면의 검색·필터·그룹·정렬·폴더 계산 결과를 UI 스레드 밖에서 한 번에 전달합니다. */
+private data class HistoryProjection(
+    val videoList: List<DownloadedVideoInfo> = emptyList(),
+    val posts: List<List<DownloadedVideoInfo>> = emptyList(),
+    val postByFirstId: Map<Int, List<DownloadedVideoInfo>> = emptyMap(),
+    val filteredIds: Set<Int> = emptySet(),
+    val folderRoot: String = "",
+    val childFolders: List<String> = emptyList(),
+)
+
+private val SOCIAL_EXTRACTORS = setOf("instagram", "tiktok")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 /** EnhancedVideoListPage에 필요한 화면 구성 또는 처리 규칙을 제공합니다. */
@@ -158,7 +170,8 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
         if (!scan.running && scan.done > 0) refreshedVideoList = PluginDatabaseUtil.getDownloadHistory()
     }
     val fullVideoList = refreshedVideoList ?: observedVideoList
-    val preferredFolder = run {
+    // 매 재구성마다 설정 전체와 JSON 분류 규칙을 다시 읽지 않도록 초기 기본 폴더를 기억합니다.
+    val preferredFolder = remember {
         val preferences = createPluginPreferences()
         if (preferences.sdcard) {
             runCatching {
@@ -169,51 +182,109 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
             }.getOrDefault(MediaRules.parentFolder(preferences.sdcardUri + "/_"))
         } else MediaLibrary.rootPath(preferences)
     }
-    val historyFolders = remember(fullVideoList) { fullVideoList.map { MediaRules.parentFolder(it.videoPath) }.filter { it.isNotBlank() }.distinct() }
-    val folderRoot = remember(historyFolders, preferredFolder) { MediaRules.historyFolderRoot(preferredFolder, historyFolders) }
-    LaunchedEffect(folderRoot) {
+    // 검색·필터·그룹·정렬·하위 폴더 계산을 모두 UI 스레드 밖 단일 파이프라인에서 처리합니다.
+    val projection by produceState(
+        HistoryProjection(),
+        fullVideoList,
+        listOf(
+            viewState.isSearching,
+            viewState.searchText,
+            mediaFilter,
+            folderMode,
+            folderFilter,
+            sortByName,
+            enhanced,
+            aiOnly,
+            pendingAi,
+            metadataRevision,
+            preferredFolder,
+        ),
+    ) {
+        if (viewState.isSearching && viewState.searchText.isNotBlank()) delay(120)
+        value = withContext(Dispatchers.Default) {
+            val query = if (viewState.isSearching) viewState.searchText else ""
+            val videoList = if (query.isBlank()) fullVideoList else fullVideoList.filter { info ->
+                info.videoTitle.contains(query, ignoreCase = true) ||
+                    info.videoAuthor.contains(query, ignoreCase = true) ||
+                    info.extractor.contains(query, ignoreCase = true) ||
+                    info.videoPath.contains(query, ignoreCase = true)
+            }
+            val folderRoot = if (!folderMode) "" else {
+                val historyFolders = fullVideoList.mapNotNull { MediaRules.parentFolder(it.videoPath).takeIf(String::isNotBlank) }.distinct()
+                MediaRules.historyFolderRoot(preferredFolder, historyFolders)
+            }
+            val effectiveFolderFilter = if (!folderMode) null else {
+                val currentFolder = folderFilter
+                if (currentFolder == null || (folderRoot.isNotEmpty() && currentFolder != folderRoot && !currentFolder.startsWith(folderRoot.trimEnd('/') + "/"))) {
+                    folderRoot
+                } else currentFolder
+            }
+            val childFolders = if (!folderMode) emptyList() else {
+                val folders = videoList.asSequence()
+                    .filter { mediaFilter == 0 || MediaRules.mediaKind(it.videoPath, it.quality?.codec.orEmpty()) == mediaFilter }
+                    .map { MediaRules.parentFolder(it.videoPath) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .toList()
+                MediaRules.historyFolderChildren(effectiveFolderFilter.orEmpty(), folders)
+            }
+            val visible = videoList.filter { it.filterSort(mediaFilter, effectiveFolderFilter) }
+            val keyCache = HashMap<Int, String>((if (aiOnly) fullVideoList.size else visible.size) * 2 + 16)
+            /** 원본 이력의 게시글 묶음 키를 항목당 한 번만 계산합니다. */
+            fun keyOf(info: DownloadedVideoInfo): String = keyCache.getOrPut(info.id) {
+                if (enhanced && info.extractor.lowercase() in SOCIAL_EXTRACTORS) MediaRules.identity(info.videoUrl.substringBefore('#'))
+                else info.videoPath
+            }
+            val basis = if (aiOnly) fullVideoList else visible
+            val duplicates = ArrayList<DownloadedVideoInfo>()
+            val originals = ArrayList<DownloadedVideoInfo>(basis.size)
+            for (item in basis) {
+                if (PluginMediaMetadataStore.isAiDuplicate(item.videoPath)) duplicates.add(item)
+                else originals.add(item)
+            }
+            val duplicateKeys = if (duplicates.isEmpty()) emptyMap() else {
+                val byUrl = originals.associateBy { it.videoUrl }
+                // AI 복제는 원본과 같은 키를 써야 한 게시글로 묶입니다.
+                // 같은 폴더의 원본 파일 이름(정확한 원본 페이지)을 먼저 보고, 이름이 바뀐 경우에만 URL로 찾습니다.
+                val byName = MediaRules.duplicateOrigins(originals) { it.videoPath }
+                duplicates.associate { dup ->
+                    dup.id to ((byName(dup.videoPath) ?: byUrl[dup.videoUrl])?.let(::keyOf) ?: keyOf(dup))
+                }
+            }
+            // 종류·폴더 필터에 가려진 페이지도 게시물의 복제·교체 자격 판정에는 포함합니다.
+            val aiPosts = if (aiOnly) basis.asSequence()
+                .filter { AiMediaFilter.matches(listOf(it.videoPath), pendingAi) }
+                .map { duplicateKeys[it.id] ?: keyOf(it) }.toSet() else emptySet()
+            val grouped = visible.groupBy { duplicateKeys[it.id] ?: keyOf(it) }
+            val posts = grouped.entries
+                .asSequence()
+                .filter { !aiOnly || it.key in aiPosts }
+                .map { (_, pages) -> if (pages.size <= 1) pages else pages.sortedBy { page -> page.postPageIndex } }
+                .toList()
+                // 원본 이력에 시각 필드가 없어 증가하는 등록 ID로 최신 등록 순서를 유지합니다.
+                .sortMedia(sortByName, { post -> if (post.size == 1) post[0].id.toLong() else post.maxOf { it.id }.toLong() }, { post -> post.first().videoTitle })
+            val postByFirstId = HashMap<Int, List<DownloadedVideoInfo>>(posts.size * 2 + 16)
+            val filteredIds = HashSet<Int>(visible.size * 2 + 16)
+            for (post in posts) {
+                postByFirstId[post.first().id] = post
+                for (item in post) filteredIds.add(item.id)
+            }
+            HistoryProjection(videoList, posts, postByFirstId, filteredIds, folderRoot, childFolders)
+        }
+    }
+    val videoList = projection.videoList
+    val posts = projection.posts
+    val filteredIds = projection.filteredIds
+    val folderRoot = projection.folderRoot
+    val childFolders = projection.childFolders
+    LaunchedEffect(folderMode, folderRoot) {
         val currentFolder = folderFilter
         if (folderMode && (currentFolder == null || folderRoot.isNotEmpty() && currentFolder != folderRoot && !currentFolder.startsWith(folderRoot.trimEnd('/') + "/"))) folderFilter = folderRoot
     }
-    // 직접 경로를 갱신한 이력도 검색 결과에서는 최신 파일 경로를 사용합니다.
-    val searchedIds = if (viewState.isSearching) {
-        val searchFlow = remember(viewModel) { viewModel.searchedVideoListFlow.flowOn(Dispatchers.Default) }
-        val searchedVideoList by searchFlow.collectAsStateWithLifecycle(emptyList())
-        remember(searchedVideoList) { searchedVideoList.map { it.id }.toSet() }
-    } else emptySet()
-    val videoList = remember(fullVideoList, viewState.isSearching, searchedIds) {
-        if (viewState.isSearching) fullVideoList.filter { it.id in searchedIds } else fullVideoList
+    var visibleCount by remember(mediaFilter, folderFilter, sortByName, viewState.isSearching, viewState.searchText, aiOnly) { mutableIntStateOf(30) }
+    val visiblePosts = remember(posts, visibleCount) {
+        if (posts.size <= visibleCount) posts else posts.subList(0, visibleCount)
     }
-    val posts by produceState<List<List<DownloadedVideoInfo>>>(emptyList(), videoList,
-        listOf(mediaFilter, folderFilter, sortByName, enhanced, aiOnly, pendingAi, metadataRevision, if (aiOnly) fullVideoList else null)) {
-        // 대량 이력의 필터·그룹·정렬은 UI 스레드 밖에서 한 번만 계산합니다.
-        value = withContext(Dispatchers.Default) {
-        val visible = videoList.filter { it.filterSort(mediaFilter, folderFilter) }
-        /** 원본 이력의 게시글 묶음 키입니다. */
-        fun keyOf(info: DownloadedVideoInfo) =
-            if (enhanced && info.extractor.lowercase() in setOf("instagram", "tiktok")) MediaRules.identity(info.videoUrl.substringBefore('#'))
-            else info.videoPath
-        val basis = if (aiOnly) fullVideoList else visible
-        val (duplicates, originals) = basis.partition { PluginMediaMetadataStore.isAiDuplicate(it.videoPath) }
-        val byUrl = originals.associateBy { it.videoUrl }
-        // AI 복제는 원본과 같은 키를 써야 한 게시글로 묶입니다.
-        // 같은 폴더의 원본 파일 이름(정확한 원본 페이지)을 먼저 보고, 이름이 바뀐 경우에만 URL로 찾습니다.
-        val byName = if (duplicates.isEmpty()) null else MediaRules.duplicateOrigins(originals) { it.videoPath }
-        val duplicateKeys = duplicates.associate { dup ->
-            dup.id to ((byName?.invoke(dup.videoPath) ?: byUrl[dup.videoUrl])?.let(::keyOf) ?: keyOf(dup))
-        }
-        // 종류·폴더 필터에 가려진 페이지도 게시물의 복제·교체 자격 판정에는 포함합니다.
-        val aiPosts = if (aiOnly) basis.asSequence()
-            .filter { AiMediaFilter.matches(listOf(it.videoPath), pendingAi) }
-            .map { duplicateKeys[it.id] ?: keyOf(it) }.toSet() else emptySet()
-        visible.groupBy { duplicateKeys[it.id] ?: keyOf(it) }
-            .filterKeys { !aiOnly || it in aiPosts }.values
-            .map { it.sortedBy { page -> page.postPageIndex } }
-        // 원본 이력에 시각 필드가 없어 증가하는 등록 ID로 최신 등록 순서를 유지합니다.
-        .sortMedia(sortByName, { post -> post.maxOf { it.id }.toLong() }, { post -> post.first().videoTitle }) }
-    }
-    val filteredIds = remember(posts) { posts.flatten().map { it.id }.toSet() }
-    var visibleCount by remember(mediaFilter, folderFilter, sortByName, viewState.isSearching, searchedIds, aiOnly) { mutableIntStateOf(30) }
     val scope = rememberCoroutineScope()
     var openedPost by remember { mutableStateOf<Pair<List<String>, String?>?>(null) }
     openedPost?.let { (paths, initial) -> PostMediaViewer(paths, initial) {
@@ -242,13 +313,15 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
     val sheetState = rememberModalBottomSheetState(initialValue = ModalBottomSheetValue.Hidden)
     val hostState = remember { SnackbarHostState() }
 
-    // 이력 알림마다 디스크 전체를 재검색하지 않고 진입·스캔 완료 때만 외부 파일을 연결합니다.
+    // 이력 알림마다 디스크 전체를 재검색하지 않고 진입·스캔 완료 때만 외부 파일을 연결하며, 변경 시에만 이력을 재조회합니다.
     LaunchedEffect(scan.running) {
         if (enhanced && !scan.running) runCatching {
-            withContext(kotlinx.coroutines.Dispatchers.IO) {
-                MediaLibrary.registerExternalFiles(MediaLibrary.listVideos(createPluginPreferences(),readQuality=false))
+            val changed = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                MediaLibrary.registerExternalFiles(
+                    MediaLibrary.listVideos(createPluginPreferences(), readQuality = false, includeHistory = false)
+                )
             }
-            refreshedVideoList = PluginDatabaseUtil.getDownloadHistory()
+            if (changed) refreshedVideoList = PluginDatabaseUtil.getDownloadHistory()
         }.onFailure { hostState.showSnackbar(it.message.orEmpty()) }
     }
 
@@ -295,7 +368,7 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
                 if (enhanced) {
                     VideoFilterChip(selected = aiOnly, onClick = { aiOnly = !aiOnly }, label = "복제·교체")
                     VideoFilterChip(selected = !folderMode, onClick = { folderMode = false; folderFilter = null }, label = "전체보기")
-                    VideoFilterChip(selected = folderMode, onClick = { folderMode = true; folderFilter = folderRoot }, label = "폴더별")
+                    VideoFilterChip(selected = folderMode, onClick = { folderMode = true; folderFilter = null }, label = "폴더별")
                     VideoFilterChip(selected = !sortByName, onClick = { sortByName = false; PluginPreferences.historySortByName = false; lazyListState.requestScrollToItem(0) }, label = "시간순")
                     VideoFilterChip(selected = sortByName, onClick = { sortByName = true; PluginPreferences.historySortByName = true; lazyListState.requestScrollToItem(0) }, label = "이름순")
                 }
@@ -319,17 +392,24 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
     val visiblePostIds by remember(lazyListState) { derivedStateOf {
         lazyListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Int }.toSet()
     } }
-    val sizeCache = remember(videoList, scan.running) { mutableMapOf<Int, Long>() }
-    // 실제 화면의 게시글과 선택 항목만 조회하며 스크롤할 때 앞쪽 파일을 다시 열지 않습니다.
-    val fileSizeMap by androidx.compose.runtime.produceState<Map<Int, Long>>(emptyMap(), posts,
-        listOf(visiblePostIds, selectedItemIds.toList(), scan.running)) {
-        val selected = selectedItemIds.toSet()
-        val visible = if (visiblePostIds.isEmpty()) posts.take(8) else posts.filter { it.first().id in visiblePostIds }
-        val needed = (visible.flatten() + videoList.filter { it.id in selected }).distinctBy { it.id }
-        // 작업 스레드는 UI가 갱신하는 가변 캐시 대신 필요한 항목의 불변 사본만 읽습니다.
-        val cached = needed.associate { it.id to sizeCache[it.id] }
+    val sizeCache = remember(fullVideoList, scan.running) { mutableMapOf<Int, Long>() }
+    // 화면에 새로 나타난 미측정 게시글만 IO에서 조회하고 이미 캐시된 항목 스크롤 시에는 맵을 재생성하지 않습니다.
+    val fileSizeMap by androidx.compose.runtime.produceState<Map<Int, Long>>(emptyMap(), projection.postByFirstId,
+        visiblePostIds, scan.running) {
+        val visible = if (visiblePostIds.isEmpty()) posts.take(8)
+            else visiblePostIds.mapNotNull { projection.postByFirstId[it] }
+        val missing = ArrayList<DownloadedVideoInfo>()
+        for (post in visible) {
+            for (item in post) {
+                if (!sizeCache.containsKey(item.id)) missing.add(item)
+            }
+        }
+        if (missing.isEmpty()) {
+            if (value.isEmpty() && sizeCache.isNotEmpty()) value = sizeCache.toMap()
+            return@produceState
+        }
         val measured = withContext(Dispatchers.IO) {
-            needed.associate { it.id to (cached[it.id] ?: MediaLibrary.fileBytes(it.videoPath)) }
+            missing.associate { it.id to MediaLibrary.fileBytes(it.videoPath) }
         }
         sizeCache.putAll(measured)
         value = sizeCache.toMap()
@@ -343,19 +423,28 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
     }
 
     // 이미지·영상·음원을 한 번만 분류해 선택한 이미지를 영상 수로 표시하지 않습니다.
-    val selectedCounts = remember(selectedIds, videoList) {
-        videoList.filter { it.id in selectedIds }
+    val selectedCounts = remember(isSelectEnabled, selectedIds, videoList) {
+        if (!isSelectEnabled || selectedIds.isEmpty()) emptyMap()
+        else videoList.asSequence().filter { it.id in selectedIds }
             .groupingBy { MediaRules.mediaKind(it.videoPath, it.quality?.codec.orEmpty()) }.eachCount()
     }
 
-    val selectedFileSizeSum by
-        remember(selectedItemIds.size) {
-            derivedStateOf {
-                selectedItemIds.fold(0L) { acc: Long, id: Int ->
-                    acc + fileSizeMap.getOrElse(id) { 0L }
-                }
-            }
+    // 선택 항목 용량 합계는 다중 삭제 확인창이 열릴 때만 IO에서 계산해 전체 선택 시 스크롤을 막지 않습니다.
+    val selectedFileSizeSum by produceState(0L, showRemoveMultipleItemsDialog, selectedIds, videoList, scan.running) {
+        if (!showRemoveMultipleItemsDialog || selectedIds.isEmpty()) {
+            value = 0L
+            return@produceState
         }
+        val cachedSnapshot = sizeCache.toMap()
+        val targets = videoList.filter { it.id in selectedIds }
+        value = withContext(Dispatchers.IO) {
+            var sum = 0L
+            for (item in targets) {
+                sum += cachedSnapshot[item.id] ?: MediaLibrary.fileBytes(item.videoPath)
+            }
+            sum
+        }
+    }
 
     val visibleItemCount =
         remember(filteredIds) {
@@ -391,14 +480,6 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
     LaunchedEffect(sheetState.targetValue, isSelectEnabled) {
         if (showBottomSheet || isSelectEnabled) {
             softKeyboardController?.hide()
-        }
-    }
-
-    val childFolders = remember(videoList, mediaFilter, folderFilter, folderMode, scan.running) {
-        if (!folderMode) emptyList() else {
-            val folders = videoList.filter { mediaFilter == 0 || MediaRules.mediaKind(it.videoPath, it.quality?.codec.orEmpty()) == mediaFilter }
-                .map { MediaRules.parentFolder(it.videoPath) }.filter { it.isNotBlank() }.distinct()
-            MediaRules.historyFolderChildren(folderFilter.orEmpty(), folders)
         }
     }
 
@@ -603,10 +684,11 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
                     }
                 }
             }
-            items(posts.take(visibleCount), key = { it.first().id },
+            items(visiblePosts, key = { it.first().id },
                 contentType = { MediaRules.mediaKind(it.first().videoPath, it.first().quality?.codec.orEmpty()) }) { post ->
                 val info = post.first()
-                val postSizes = post.map { fileSizeMap[it.id] ?: 0L }
+                val postSizes = remember(post, fileSizeMap) { post.map { fileSizeMap[it.id] ?: 0L } }
+                val totalFileSize = remember(postSizes) { postSizes.sum() }
                 val successful = remember(post, postSizes) { post.filterIndexed { index, _ -> postSizes[index] > 0 } }
                 val details = remember(post, postSizes, scan.running) {
                     val qualities = post.associate { it.id to it.quality }
@@ -632,61 +714,54 @@ fun EnhancedVideoListPage(viewModel: VideoListViewModel = koinViewModel(), enhan
                 }
 
                     with(info) {
-                        AnimatedVisibility(
+                        MediaListItem(
                             modifier = Modifier,
-                            visible = post.any { it.filterSort(mediaFilter, folderFilter) },
-                            exit = shrinkVertically() + fadeOut(),
-                            enter = expandVertically() + fadeIn(),
-                        ) {
-                            MediaListItem(
-                                modifier = Modifier,
-                                title = videoTitle,
-                                author = videoAuthor,
-                                thumbnailUrl = thumbnailUrl,
-                                videoPath = videoPath,
-                                videoFileSize = post.sumOf { fileSizeMap.getOrElse(it.id) { 0L } },
-                                postIndicator = {
-                                    Column {
-                                        if (extractor == "External") Text(stringResource(R.string.revision5_external),
-                                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                                        if (enhanced) PostMediaDetails(details, overlay = true, compact = true)
-                                    }
-                                },
-                                videoUrl = videoUrl,
-                                isSelectEnabled = { isSelectEnabled },
-                                isSelected = { post.all { it.id in selectedIds } },
-                                onSelect = {
-                                    if (post.all { it.id in selectedIds }) selectedItemIds.removeAll(post.map { it.id }.toSet())
-                                    else selectedItemIds.addAll(post.filter { it.id !in selectedIds }.map { it.id })
-                                },
-                                onClick = {
-                                    if (!enhanced) FileUtil.openFile(videoPath) { context.makeToast(R.string.file_unavailable) }
-                                    else if (successful.isNotEmpty()) openedPost = successful.map { it.videoPath } to videoPath
-                                    else scope.launch { ToastUtil.makeToastSuspend(App.context.getString(R.string.file_unavailable)) }
-                                },
-                                onLongClick = {
-                                    isSelectEnabled = true
-                                    selectedItemIds.addAll(post.filter { it.id !in selectedIds }.map { it.id })
-                                },
-                                onShowContextMenu = {
-                                    view.slightHapticFeedback()
-                                    currentVideoInfo = info
-                                    scope.launch {
-                                        showBottomSheet = true
-                                        delay(50)
-                                        sheetState.show()
-                                    }
-                                },
-                                onWallpaperClick = if (!enhanced) null else ({
-                                    val files = if (successful.isNotEmpty()) successful.map { it.videoPath } else listOf(videoPath)
-                                    val targetList = files.mapIndexed { idx, p -> com.plugin.ui.WallpaperPageItem(p, idx) }
-                                    if (targetList.isNotEmpty()) wallpaperPages = targetList
-                                }),
-                                onInstagramClick = if (!enhanced) null else ({
-                                    com.plugin.compatibility.WallpaperHelper.openInstagramUrl(context, videoUrl)
-                                }),
-                            )
-                        }
+                            title = videoTitle,
+                            author = videoAuthor,
+                            thumbnailUrl = thumbnailUrl,
+                            videoPath = videoPath,
+                            videoFileSize = totalFileSize,
+                            postIndicator = {
+                                Column {
+                                    if (extractor == "External") Text(stringResource(R.string.revision5_external),
+                                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                    if (enhanced) PostMediaDetails(details, overlay = true, compact = true)
+                                }
+                            },
+                            videoUrl = videoUrl,
+                            isSelectEnabled = { isSelectEnabled },
+                            isSelected = { post.all { it.id in selectedIds } },
+                            onSelect = {
+                                if (post.all { it.id in selectedIds }) selectedItemIds.removeAll(post.map { it.id }.toSet())
+                                else selectedItemIds.addAll(post.filter { it.id !in selectedIds }.map { it.id })
+                            },
+                            onClick = {
+                                if (!enhanced) FileUtil.openFile(videoPath) { context.makeToast(R.string.file_unavailable) }
+                                else if (successful.isNotEmpty()) openedPost = successful.map { it.videoPath } to videoPath
+                                else scope.launch { ToastUtil.makeToastSuspend(App.context.getString(R.string.file_unavailable)) }
+                            },
+                            onLongClick = {
+                                isSelectEnabled = true
+                                selectedItemIds.addAll(post.filter { it.id !in selectedIds }.map { it.id })
+                            },
+                            onShowContextMenu = {
+                                view.slightHapticFeedback()
+                                currentVideoInfo = info
+                                scope.launch {
+                                    showBottomSheet = true
+                                    delay(50)
+                                    sheetState.show()
+                                }
+                            },
+                            onWallpaperClick = if (!enhanced) null else ({
+                                val files = if (successful.isNotEmpty()) successful.map { it.videoPath } else listOf(videoPath)
+                                val targetList = files.mapIndexed { idx, p -> com.plugin.ui.WallpaperPageItem(p, idx) }
+                                if (targetList.isNotEmpty()) wallpaperPages = targetList
+                            }),
+                            onInstagramClick = if (!enhanced) null else ({
+                                com.plugin.compatibility.WallpaperHelper.openInstagramUrl(context, videoUrl)
+                            }),
+                        )
                     }
             }
             if (visibleCount < posts.size) item(key = "history-more") {

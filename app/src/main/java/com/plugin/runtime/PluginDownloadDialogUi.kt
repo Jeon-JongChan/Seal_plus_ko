@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,18 +66,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import com.junkfood.seal.App
 import com.junkfood.seal.R
-import com.junkfood.seal.ui.common.HapticFeedback.longPressHapticFeedback
 import com.junkfood.seal.ui.component.ButtonChip
 import com.junkfood.seal.ui.component.DrawerSheetSubtitle
 import com.junkfood.seal.ui.component.OutlinedButtonWithIcon
@@ -104,7 +98,6 @@ import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.PreferenceUtil
 import com.junkfood.seal.util.PreferenceUtil.updateInt
 import com.junkfood.seal.util.TEMPLATE_ID
-import com.junkfood.seal.util.ToastUtil
 import kotlinx.coroutines.launch
 
 @Composable
@@ -204,8 +197,6 @@ internal fun actionForRetry(action: Any, preferences: DownloadUtil.DownloadPrefe
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun ErrorPage(modifier: Modifier = Modifier, state: Error, onActionPost: (Any) -> Unit) {
-    val view = LocalView.current
-    val clipboardManager = LocalClipboardManager.current
     var retryPreferences by remember(state) {
         mutableStateOf(preferencesForRetry(state.action), referentialEqualityPolicy())
     }
@@ -256,28 +247,10 @@ internal fun ErrorPage(modifier: Modifier = Modifier, state: Error, onActionPost
             FilledTonalButton(onClick = { logOpened = true }) { Text(stringResource(R.string.plugin_view_log)) }
         }
     }
-    if (logOpened) androidx.compose.material3.AlertDialog(
+    if (logOpened) DownloadErrorReportDialog(
+        report = remember(state.throwable, url) { downloadErrorReport(state.throwable, url) },
         onDismissRequest = { logOpened = false },
-        title = { Text(stringResource(R.string.plugin_view_log)) },
-        text = {
-            androidx.compose.foundation.text.selection.SelectionContainer {
-                Text(App.getVersionReport() + "\nURL: $url\n" + state.throwable.stackTraceToString(),
-                    modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-            }
-        },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = { logOpened = false }) { Text(stringResource(R.string.confirm)) } },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = {
-                    view.longPressHapticFeedback()
-                    clipboardManager.setText(
-                        AnnotatedString(
-                            App.getVersionReport() + "\nURL: $url\n" + state.throwable.stackTraceToString()
-                        )
-                    )
-                    ToastUtil.makeToast(R.string.error_copied)
-                }) {
-                Text(stringResource(android.R.string.copy))
-            } })
+    )
 }
 
 /** 다운로드 상태에 맞는 URL 입력·설정·목록·오류 화면을 표시합니다. */

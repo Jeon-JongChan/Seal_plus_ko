@@ -20,6 +20,25 @@ object PluginAppHelper {
         com.plugin.PluginState.initialize()
         com.plugin.compatibility.ShareMenuSettings.synchronize(context.applicationContext)
         val appContext = context.applicationContext
+        // 수천 장의 고해상도 이미지·영상 썸네일 스크롤 시 GC 지연과 재디코딩을 줄이도록 공용 Coil 캐시를 구성합니다.
+        coil.Coil.setImageLoader {
+            coil.ImageLoader.Builder(appContext)
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(appContext)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    coil.disk.DiskCache.Builder()
+                        .directory(appContext.cacheDir.resolve("plugin_image_cache"))
+                        .maxSizeBytes(128L * 1024 * 1024)
+                        .build()
+                }
+                .allowRgb565(true)
+                .respectCacheHeaders(false)
+                .crossfade(150)
+                .build()
+        }
         val downloader = PluginDownloaderV2(appContext)
         loadKoinModules(
             module {

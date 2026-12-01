@@ -106,10 +106,20 @@ private fun DuplicateReviewMedia(media: DuplicateMedia, keeper: String, busy: Bo
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row {
                 RadioButton(keeper == media.path, onClick = onKeep, enabled = !busy)
-                AsyncImage(model = if (media.video) File(TemporarySession.root?.let { File(it, ".data") } ?: context.cacheDir,
-                    "duplicate-thumbnails/${media.sha256}.jpg")
-                    else if (media.path.startsWith("content://")) Uri.parse(media.path) else File(media.path),
-                    contentDescription = media.name, modifier = Modifier.size(180.dp))
+                val data = remember(media.video, media.sha256, media.path) {
+                    if (media.video) File(TemporarySession.root?.let { File(it, ".data") } ?: context.cacheDir,
+                        "duplicate-thumbnails/${media.sha256}.jpg")
+                    else if (media.path.startsWith("content://")) Uri.parse(media.path) else File(media.path)
+                }
+                val request = remember(context, data) {
+                    coil.request.ImageRequest.Builder(context)
+                        .data(data)
+                        .size(360, 360)
+                        .precision(coil.size.Precision.INEXACT)
+                        .allowRgb565(true)
+                        .build()
+                }
+                AsyncImage(model = request, contentDescription = media.name, modifier = Modifier.size(180.dp))
             }
             Text((if (keeper == media.path) "보존 · " else "삭제 후보 · ") + media.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text("${media.width}×${media.height} · ${media.bytes / 1024} KB · " + dateFormat.format(java.util.Date(media.modified)),

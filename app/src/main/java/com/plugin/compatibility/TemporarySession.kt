@@ -34,7 +34,8 @@ object TemporarySession {
     private var database: AppDatabase? = null
     private var databaseRoot: String? = null
     internal var normalDao: VideoInfoDao? = null
-    private val stores = mutableMapOf<String, MMKV>()
+    private val stores = java.util.concurrent.ConcurrentHashMap<String, MMKV>()
+    @Volatile private var cachedSessionMmkvDir: Pair<String, String>? = null
     @Volatile var changing = false
         internal set
     val root: String? get() = session?.root
@@ -56,10 +57,25 @@ object TemporarySession {
         value.copyPreservingPluginOptions { copy(privateDirectory = false, sdcard = false) }.copyPluginOptions(selectedFolder = null)
 
     /** 이름은 재사용하고 임시 메타데이터의 실제 파일만 tmp 안에 생성합니다. */
-    @Synchronized fun storage(name: String): MMKV {
-        val directory = session?.let { File(owned(it), ".data/mmkv").apply { check(isDirectory || mkdirs()) }.path }
-        return stores.getOrPut("${directory.orEmpty()}:$name") {
-            if (directory == null) MMKV.mmkvWithID(name) else MMKV.mmkvWithID(name, MMKV.SINGLE_PROCESS_MODE, null, directory)
+    fun storage(name: String): MMKV {
+        val active = session
+        // 일반 세션과 검증된 임시 세션은 매 조회마다 정규 경로·폴더 시스템 호출과 전역 잠금을 피합니다.
+        val directory = if (active == null) "" else {
+            val cached = cachedSessionMmkvDir
+            if (cached != null && cached.first == active.id) cached.second
+            else synchronized(this) {
+                val again = cachedSessionMmkvDir
+                if (again != null && again.first == active.id) again.second
+                else File(owned(active), ".data/mmkv").apply { check(isDirectory || mkdirs()) }.path
+                    .also { cachedSessionMmkvDir = active.id to it }
+            }
+        }
+        val key = "$directory:$name"
+        stores[key]?.let { return it }
+        return synchronized(this) {
+            stores.getOrPut(key) {
+                if (directory.isEmpty()) MMKV.mmkvWithID(name) else MMKV.mmkvWithID(name, MMKV.SINGLE_PROCESS_MODE, null, directory)
+            }
         }
     }
 
@@ -83,6 +99,7 @@ object TemporarySession {
     /** tmp 삭제 전에 SQLite와 MMKV의 열린 파일을 닫습니다. */
     @Synchronized fun closeTemporary() {
         database?.close(); database = null; databaseRoot = null
+        cachedSessionMmkvDir = null
         stores.filterKeys { !it.startsWith(":") }.values.forEach { it.close() }
         stores.keys.removeAll { !it.startsWith(":") }
     }

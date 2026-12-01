@@ -14,7 +14,10 @@ internal fun MutableMap<PluginTask, PluginTask.State>.updateTaskState(
 ): Boolean = synchronized(this) {
     // ponytail: 대기열별 짧은 상태 갱신만 잠급니다. 높은 동시성이 필요해지면 작업별 잠금으로 변경합니다.
     val previous = this[task] ?: return@synchronized false
-    this[task] = update(previous)
+    val updated = update(previous)
+    // 상태가 변하지 않으면 SnapshotStateMap 쓰기를 생략해 불필요한 백업·재구성을 막습니다.
+    if (updated === previous || updated == previous) return@synchronized false
+    this[task] = updated
     true
 }
 

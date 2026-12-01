@@ -29,8 +29,8 @@ sealed interface UiAction {
     /** 중단된 작업을 재개합니다. */
     data object Resume : UiAction
 
-    /** 오류 내용을 복사합니다. */
-    data class CopyErrorReport(val throwable: Throwable) : UiAction
+    /** 실패 보고서를 조회하고 복사할 팝업을 엽니다. */
+    data class ShowErrorReport(val throwable: Throwable) : UiAction
 
     /** 배경화면 설정 대화상자를 엽니다. */
     data class OpenWallpaper(val url: String = "", val filePath: String? = null) : UiAction

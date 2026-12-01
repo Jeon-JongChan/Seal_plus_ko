@@ -44,28 +44,39 @@ class MediaScanService : Service() {
                         com.plugin.compatibility.MediaRules.isNoFacePath(it.parentUri.orEmpty()) }
                 progress.value = ScanProgress(running = true, total = files.size)
                 val processedPaths = mutableSetOf<String>()
+                var doneCount = 0
+                var failureCount = 0
+                var lastError = ""
+                var lastPublishAt = 0L
+                val replaceDuplicates = intent?.getBooleanExtra("replaceDuplicates", false) == true
                 for (file in files) {
                     ensureActive()
                     // 앞선 이동·대체로 내용이 바뀌거나 사라진 스냅샷 항목을 옛 화질로 다시 분류하지 않습니다.
                     if (file.path in processedPaths || file.bytes > 0 && MediaLibrary.fileBytes(file.path) == 0L) {
-                        progress.value = progress.value.copy(done = progress.value.done + 1)
-                        continue
+                        doneCount++
+                    } else {
+                        val result = runCatching {
+                            check(file.quality != null) { "미디어 정보 확인 실패: ${file.name}" }
+                            MediaLibrary.classify(file, preferences, replaceDuplicates)
+                        }
+                        result.getOrNull()?.let { processedPaths.add(it) }
+                        result.exceptionOrNull()?.let {
+                            if (it is CancellationException) throw it
+                            android.util.Log.e("MediaScanService", "파일 분류 실패: ${file.path}", it)
+                            failureCount++
+                            lastError = it.message.orEmpty()
+                        }
+                        doneCount++
                     }
-                    val result = runCatching {
-                        check(file.quality != null) { "미디어 정보 확인 실패: ${file.name}" }
-                        MediaLibrary.classify(file, preferences, intent?.getBooleanExtra("replaceDuplicates", false) == true)
+                    // 대량 파일 분류 중 상태 방출을 100ms 간격으로 제한해 UI 과도한 재구성을 방지합니다.
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (doneCount == files.size || now - lastPublishAt >= 100L) {
+                        lastPublishAt = now
+                        progress.value = progress.value.copy(done = doneCount, failures = failureCount, error = lastError)
                     }
-                    result.getOrNull()?.let { processedPaths.add(it) }
-                    result.exceptionOrNull()?.let {
-                        if (it is CancellationException) throw it
-                        android.util.Log.e("MediaScanService", "파일 분류 실패: ${file.path}", it)
-                    }
-                    progress.value = progress.value.copy(done = progress.value.done + 1,
-                        failures = progress.value.failures + if (result.isFailure) 1 else 0,
-                        error = result.exceptionOrNull()?.message ?: progress.value.error)
                 }
-                // 분류에서 제외한 화질 폴더의 외부 파일도 다운로드 메뉴에 등록합니다.
-                MediaLibrary.registerExternalFiles(MediaLibrary.listVideos(preferences))
+                // 분류에서 제외한 화질 폴더의 외부 파일도 화질 재디코딩 없이 다운로드 메뉴에 등록합니다.
+                MediaLibrary.registerExternalFiles(MediaLibrary.listVideos(preferences, readQuality = false, includeHistory = false))
                 if (intent?.getBooleanExtra("cleanup", false) == true)
                     progress.value = progress.value.copy(cleaned = MediaLibrary.cleanEmptyFolders(preferences))
             } catch (error: Exception) {

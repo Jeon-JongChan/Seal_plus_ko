@@ -30,6 +30,15 @@ object MediaLibrary {
     }
     private val operations = ConcurrentHashMap<String, Operation>()
     private val registrationLock = Mutex()
+    private val MEDIA_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "jpg", "jpeg", "png", "webp", "avif", "gif",
+        "mp3", "m4a", "aac", "opus", "ogg", "flac", "wav", "alac")
+    private val CLASSIFIED_DIR_REGEX = Regex("[0-9]+(p|x[0-9]+)")
+    private val SAF_CHILD_PROJECTION = arrayOf(
+        android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+        android.provider.DocumentsContract.Document.COLUMN_SIZE,
+    )
     // ponytail: 독립 FFmpeg의 전역 MediaCodec 초기화 실패는 앱 재시작까지 기억합니다. 런타임 교체 후 재시작하면 재검사합니다.
     @Volatile private var ffmpegHardwareAvailable = true
 
@@ -47,97 +56,158 @@ object MediaLibrary {
         val qualityClassificationExcluded: Boolean = false,
     )
 
-    /** Seal과 지정한 다운로드 폴더의 모든 하위 폴더에서 영상을 읽습니다. */
-    fun listVideos(preferences: DownloadUtil.DownloadPreferences, includeClassified: Boolean = true, readQuality: Boolean = true,
-        accepts: (MediaFile) -> Boolean = { true }): List<MediaFile> {
-        val extensions = setOf("mp4", "mkv", "webm", "mov", "m4v", "jpg", "jpeg", "png", "webp", "avif", "gif",
-            "mp3", "m4a", "aac", "opus", "ogg", "flac", "wav", "alac")
-        val roots = if (preferences.sdcard) emptyList() else listOf(File(
-            if (preferences.privateDirectory) com.junkfood.seal.App.privateDownloadDir else videoDownloadDir))
-        val files =
-            roots
-                .flatMap { root ->
-                    if (!root.canRead()) throw SecurityException(
-                        context.getString(R.string.revision6_folder_access_error, root.path))
-                    root
-                        .walkTopDown()
-                        .onFail { directory, cause -> throw SecurityException(
-                            context.getString(R.string.revision6_folder_access_error, directory.path), cause) }
-                        .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.name != "tmp" &&
-                            (includeClassified || !it.name.matches(Regex("[0-9]+(p|x[0-9]+)"))) }
-                        .filter {
-                            it.isFile && !it.isHidden && !java.nio.file.Files.isSymbolicLink(it.toPath()) &&
-                                it.extension.lowercase() in extensions
+    /** 로컬 폴더의 미디어 파일을 API 26+ 단일 stat(BasicFileAttributes)으로 빠르게 수집합니다. */
+    private fun collectLocalFiles(root: File, includeClassified: Boolean, out: MutableList<MediaFile>) {
+        if (!root.canRead()) throw SecurityException(context.getString(R.string.revision6_folder_access_error, root.path))
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val rootPath = root.toPath()
+            java.nio.file.Files.walkFileTree(rootPath, object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                /** 심볼릭 링크·tmp·비대상 화질 폴더를 하위 탐색 전에 건너뜁니다. */
+                override fun preVisitDirectory(dir: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                    if (dir != rootPath) {
+                        val name = dir.fileName?.toString().orEmpty()
+                        if (attrs.isSymbolicLink || name == "tmp" || (!includeClassified && CLASSIFIED_DIR_REGEX.matches(name))) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE
                         }
-                        .map {
-                            MediaFile(
-                                it.absolutePath,
-                                it.name,
-                                it.length(),
-                                0.0,
-                            )
-                        }
-                        .toList()
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
                 }
-                .distinctBy { it.path }
-                .toMutableList()
-        if (preferences.sdcard)
-            (DocumentFile.fromTreeUri(context, Uri.parse(preferences.sdcardUri))
-                ?: throw SecurityException(context.getString(R.string.revision6_folder_access_error, preferences.sdcardUri))).let { tree ->
-                files += listTreeVideos(tree, extensions, includeClassified)
+
+                /** 일반 파일의 크기·심볼릭 링크 여부를 단일 lstat 속성에서 바로 읽어 시스템 호출을 줄입니다. */
+                override fun visitFile(file: java.nio.file.Path, attrs: java.nio.file.attribute.BasicFileAttributes): java.nio.file.FileVisitResult {
+                    if (!attrs.isRegularFile || attrs.isSymbolicLink) return java.nio.file.FileVisitResult.CONTINUE
+                    val name = file.fileName?.toString().orEmpty()
+                    if (name.startsWith('.')) return java.nio.file.FileVisitResult.CONTINUE
+                    val dot = name.lastIndexOf('.')
+                    if (dot > 0 && dot < name.length - 1 && name.substring(dot + 1).lowercase() in MEDIA_EXTENSIONS) {
+                        out.add(MediaFile(file.toAbsolutePath().toString(), name, attrs.size(), 0.0))
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                /** 읽기 권한 실패는 기존과 동일하게 SecurityException으로 보고합니다. */
+                override fun visitFileFailed(file: java.nio.file.Path, exc: java.io.IOException): java.nio.file.FileVisitResult {
+                    throw SecurityException(context.getString(R.string.revision6_folder_access_error, file.toString()), exc)
+                }
+            })
+            return
+        }
+        root.walkTopDown()
+            .onFail { directory, cause -> throw SecurityException(context.getString(R.string.revision6_folder_access_error, directory.path), cause) }
+            .onEnter { it.name != "tmp" && (includeClassified || !CLASSIFIED_DIR_REGEX.matches(it.name)) }
+            .forEach { file ->
+                if (file.isFile && !file.isHidden && file.extension.lowercase() in MEDIA_EXTENSIONS) {
+                    out.add(MediaFile(file.absolutePath, file.name, file.length(), 0.0))
+                }
             }
-        val history = runBlocking { PluginDatabaseUtil.getDownloadHistory() }.associateBy { it.videoPath }
-        // 분석 요청의 범위 밖 파일은 메타데이터 디코딩·이력 보충 전에 제외합니다.
-        return files.filter(accepts).map { file ->
-            if (file.path.startsWith("content://") && (PluginMediaMetadataStore.get(file.path)?.excludedFromProcessing ?: false) != file.excludedFromProcessing)
-                PluginMediaMetadataStore.save(file.path, excludedFromProcessing = file.excludedFromProcessing)
-            val saved = history[file.path]
-            // 목록 연결·개수 집계는 저장된 품질만 사용하고 명시적 분석에서만 원본을 디코딩합니다.
-            val quality = saved?.quality ?: if (readQuality) readMediaQuality(file.path) else null
-            // 이전 버전 이력은 파일 관리자에서 처음 읽을 때만 화질 정보를 보충합니다.
-            if (saved != null && saved.quality == null && quality != null)
-                PluginMediaMetadataStore.save(saved.videoPath, quality = quality)
-            file.copy(duration = quality?.duration ?: file.duration,
-                quality = quality, sourceQuality = saved?.sourceQuality, external = saved == null || saved.extractor == "External")
-        }.sortedBy { it.name.lowercase() }
     }
 
-    /** ID가 확인된 이전 이력을 연결한 뒤 나머지 외부 파일만 등록합니다. */
-    suspend fun registerExternalFiles(files: List<MediaFile>) = registrationLock.withLock {
+    /** Seal과 지정한 다운로드 폴더의 모든 하위 폴더에서 영상을 읽습니다. */
+    fun listVideos(preferences: DownloadUtil.DownloadPreferences, includeClassified: Boolean = true, readQuality: Boolean = true,
+        includeHistory: Boolean = true, accepts: (MediaFile) -> Boolean = { true }): List<MediaFile> {
+        val roots = if (preferences.sdcard) emptyList() else listOf(File(
+            if (preferences.privateDirectory) com.junkfood.seal.App.privateDownloadDir else videoDownloadDir))
+        val files = ArrayList<MediaFile>()
+        for (root in roots) collectLocalFiles(root, includeClassified, files)
+        if (preferences.sdcard) {
+            val treeUri = Uri.parse(preferences.sdcardUri)
+            val tree = DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw SecurityException(context.getString(R.string.revision6_folder_access_error, preferences.sdcardUri))
+            if (!tree.canRead()) throw SecurityException(context.getString(R.string.revision6_folder_access_error, tree.uri.toString()))
+            val excludedFolders = QualityFolderExclusions.names().map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+            val rootDocId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            if (rootDocId != null) {
+                val rootDocUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId).toString()
+                val rootName = tree.name.orEmpty()
+                listTreeVideosFast(treeUri, rootDocId, rootDocUri, includeClassified,
+                    MediaRules.isNoFacePath(rootName), rootName.lowercase(java.util.Locale.ROOT) in excludedFolders, excludedFolders, files)
+            } else {
+                files += listTreeVideos(tree, MEDIA_EXTENSIONS, includeClassified, excludedFolders = excludedFolders)
+            }
+        }
+        val unique = if (files.size <= 1) files else files.distinctBy { it.path }
+        val filtered = unique.filter(accepts)
+        // 개수 집계나 외부 파일 등록만 필요할 때는 전체 DB 조회·품질 디코딩·이름 정렬을 생략합니다.
+        if (!includeHistory && !readQuality) {
+            if (preferences.sdcard) {
+                PluginMediaMetadataStore.inBatch {
+                    for (file in filtered) {
+                        if (file.path.startsWith("content://") && (PluginMediaMetadataStore.get(file.path)?.excludedFromProcessing ?: false) != file.excludedFromProcessing) {
+                            PluginMediaMetadataStore.save(file.path, excludedFromProcessing = file.excludedFromProcessing)
+                        }
+                    }
+                }
+            }
+            return filtered
+        }
+        val history = runBlocking { PluginDatabaseUtil.getDownloadHistory() }.associateBy { it.videoPath }
+        // 분석 요청의 범위 밖 파일은 메타데이터 디코딩·이력 보충 전에 제외합니다.
+        return PluginMediaMetadataStore.inBatch {
+            filtered.map { file ->
+                if (file.path.startsWith("content://") && (PluginMediaMetadataStore.get(file.path)?.excludedFromProcessing ?: false) != file.excludedFromProcessing)
+                    PluginMediaMetadataStore.save(file.path, excludedFromProcessing = file.excludedFromProcessing)
+                val saved = history[file.path]
+                // 목록 연결·개수 집계는 저장된 품질만 사용하고 명시적 분석에서만 원본을 디코딩합니다.
+                val quality = saved?.quality ?: if (readQuality) readMediaQuality(file.path) else null
+                // 이전 버전 이력은 파일 관리자에서 처음 읽을 때만 화질 정보를 보충합니다.
+                if (saved != null && saved.quality == null && quality != null)
+                    PluginMediaMetadataStore.save(saved.videoPath, quality = quality)
+                file.copy(duration = quality?.duration ?: file.duration,
+                    quality = quality, sourceQuality = saved?.sourceQuality, external = saved == null || saved.extractor == "External")
+            }.sortedBy { it.name.lowercase() }
+        }
+    }
+
+    /** ID가 확인된 이전 이력을 연결한 뒤 나머지 외부 파일만 일괄 등록하고 변경 여부를 반환합니다. */
+    suspend fun registerExternalFiles(files: List<MediaFile>): Boolean = registrationLock.withLock {
         val history = PluginDatabaseUtil.getDownloadHistory()
-        val byName = history.filter { it.extractor != "External" }.groupBy {
-            if (it.videoPath.startsWith("content://")) Uri.parse(it.videoPath).lastPathSegment?.substringAfterLast('/')
-            else File(it.videoPath).name
-        }
+        val nonExternal = history.filter { it.extractor != "External" }
+        val nonExternalPaths = HashSet<String>(nonExternal.size * 2)
+        for (item in nonExternal) nonExternalPaths.add(item.videoPath)
+        val byName = nonExternal.groupBy { MediaRules.fileName(it.videoPath) }
         val fileCounts = files.groupingBy { it.name }.eachCount()
-        val recorded = history.map { it.videoPath }.toMutableSet()
-        val origins = MediaRules.duplicateOrigins(history.filter { it.extractor != "External" }) { it.videoPath }
-        for (file in files) {
-            val candidates = byName[file.name].orEmpty()
-            val oldPath = MediaRules.reconnectionSource(file.name, candidates)
-            // 저장된 파일명이 정확히 일치하고 실제 파일이 유일해야 이전 경로를 교체합니다.
-            if (oldPath != null && oldPath != file.path && !exists(oldPath) &&
-                fileCounts[file.name] == 1 &&
-                history.none { it.videoPath == file.path && it.extractor != "External" }) {
-                PluginDatabaseUtil.reconnectMediaPath(oldPath, file.path)
-                PluginMediaMetadataStore.save(file.path, quality = file.quality)
-                recorded.add(file.path)
+        val recorded = HashSet<String>(history.size * 2 + files.size)
+        for (item in history) recorded.add(item.videoPath)
+        val diskPaths = HashSet<String>(files.size * 2)
+        for (file in files) diskPaths.add(file.path)
+        var origins: ((String) -> com.junkfood.seal.database.objects.DownloadedVideoInfo?)? = null
+        val reconnections = ArrayList<Pair<String, String>>()
+        val newInfos = ArrayList<com.junkfood.seal.database.objects.DownloadedVideoInfo>()
+        val changed = PluginMediaMetadataStore.inBatch {
+            for (file in files) {
+                val candidates = byName[file.name].orEmpty()
+                if (candidates.isNotEmpty() && fileCounts[file.name] == 1 && file.path !in nonExternalPaths) {
+                    val oldPath = MediaRules.reconnectionSource(file.name, candidates)
+                    // 저장된 파일명이 정확히 일치하고 실제 파일이 유일해야 이전 경로를 교체합니다.
+                    if (oldPath != null && oldPath != file.path && oldPath !in diskPaths && !exists(oldPath)) {
+                        reconnections.add(oldPath to file.path)
+                        if (file.quality != null) PluginMediaMetadataStore.save(file.path, quality = file.quality)
+                        recorded.add(file.path)
+                        nonExternalPaths.add(file.path)
+                    }
+                }
+                if (!recorded.add(file.path)) continue
+                // 이력 연결 없이 발견된 AI 복제는 같은 폴더의 원본 이력을 복사해 원본 게시글에 묶습니다.
+                val origin = if (PluginMediaMetadataStore.isAiDuplicate(file.path)) {
+                    (origins ?: MediaRules.duplicateOrigins(nonExternal) { it.videoPath }.also { origins = it })(file.path)
+                } else null
+                if (origin != null) {
+                    PluginMediaMetadataStore.save(file.path, quality = file.quality, sourceQuality = origin.sourceQuality ?: origin.quality,
+                        postPageIndex = origin.postPageIndex, postPageCount = origin.postPageCount, aiDuplicate = true)
+                    newInfos.add(origin.copy(id = 0, videoPath = file.path,
+                        thumbnailUrl = if (origin.thumbnailUrl == origin.videoPath) file.path else origin.thumbnailUrl))
+                    continue
+                }
+                if (file.quality != null) PluginMediaMetadataStore.save(file.path, quality = file.quality)
+                newInfos.add(com.junkfood.seal.database.objects.DownloadedVideoInfo(
+                    id = 0, videoTitle = file.name, videoAuthor = "", videoUrl = file.path,
+                    thumbnailUrl = file.path, videoPath = file.path, extractor = "External"))
             }
-            if (!recorded.add(file.path)) continue
-            // 이력 연결 없이 발견된 AI 복제는 같은 폴더의 원본 이력을 복사해 원본 게시글에 묶습니다.
-            val origin = if (PluginMediaMetadataStore.isAiDuplicate(file.path)) origins(file.path) else null
-            if (origin != null) {
-                PluginMediaMetadataStore.save(file.path, quality = file.quality, sourceQuality = origin.sourceQuality ?: origin.quality,
-                    postPageIndex = origin.postPageIndex, postPageCount = origin.postPageCount, aiDuplicate = true)
-                PluginDatabaseUtil.insertInfoImmediately(origin.copy(id = 0, videoPath = file.path,
-                    thumbnailUrl = if (origin.thumbnailUrl == origin.videoPath) file.path else origin.thumbnailUrl))
-                continue
-            }
-            PluginMediaMetadataStore.save(file.path, quality = file.quality)
-            PluginDatabaseUtil.insertInfoImmediately(com.junkfood.seal.database.objects.DownloadedVideoInfo(
-                id = 0, videoTitle = file.name, videoAuthor = "", videoUrl = file.path,
-                thumbnailUrl = file.path, videoPath = file.path, extractor = "External"))
+            reconnections.isNotEmpty() || newInfos.isNotEmpty()
         }
+        if (reconnections.isNotEmpty()) PluginDatabaseUtil.reconnectMediaPaths(reconnections)
+        if (newInfos.isNotEmpty()) PluginDatabaseUtil.insertAllImmediately(newInfos)
+        changed
     }
 
     /** 다운로드 설정의 기본 경로를 사용하며 SAF는 이미 저장된 접근 권한을 재사용합니다. */
@@ -160,18 +230,74 @@ object MediaLibrary {
         return count
     }
 
+    /** DocumentsContract 배치 쿼리로 디렉터리당 1회 IPC만 사용해 SAF 하위 미디어를 수집합니다. */
+    private fun listTreeVideosFast(
+        treeUri: Uri,
+        parentDocId: String,
+        parentUri: String,
+        includeClassified: Boolean,
+        excluded: Boolean,
+        qualityExcluded: Boolean,
+        excludedFolders: Set<String>,
+        out: MutableList<MediaFile>,
+    ) {
+        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val subDirs = ArrayList<Triple<String, String, String>>()
+        val cursor = try {
+            context.contentResolver.query(childrenUri, SAF_CHILD_PROJECTION, null, null, null)
+        } catch (security: SecurityException) {
+            throw SecurityException(context.getString(R.string.revision6_folder_access_error, parentUri), security)
+        }
+        if (cursor == null) {
+            val fallback = DocumentFile.fromTreeUri(context, Uri.parse(parentUri)) ?: return
+            out += listTreeVideos(fallback, MEDIA_EXTENSIONS, includeClassified, excluded, qualityExcluded, excludedFolders)
+            return
+        }
+        cursor.use { c ->
+            val idIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = c.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+            while (c.moveToNext()) {
+                val docId = if (idIdx >= 0) c.getString(idIdx).orEmpty() else continue
+                val name = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else ""
+                val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""
+                val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) c.getLong(sizeIdx) else 0L
+                val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId).toString()
+                if (mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (name == "tmp" || (!includeClassified && CLASSIFIED_DIR_REGEX.matches(name))) continue
+                    subDirs.add(Triple(docId, docUri, name))
+                } else {
+                    val dot = name.lastIndexOf('.')
+                    if (dot > 0 && dot < name.length - 1 && name.substring(dot + 1).lowercase() in MEDIA_EXTENSIONS) {
+                        out.add(MediaFile(docUri, name, size.coerceAtLeast(0L), 0.0, parentUri,
+                            excludedFromProcessing = excluded, qualityClassificationExcluded = qualityExcluded))
+                    }
+                }
+            }
+        }
+        for ((subId, subUri, subName) in subDirs) {
+            listTreeVideosFast(
+                treeUri, subId, subUri, includeClassified,
+                excluded || MediaRules.isNoFacePath(subName),
+                qualityExcluded || subName.lowercase(java.util.Locale.ROOT) in excludedFolders,
+                excludedFolders, out,
+            )
+        }
+    }
+
     /** SAF 폴더에서도 이동에 필요한 부모 URI를 함께 보관합니다. */
     private fun listTreeVideos(parent: DocumentFile, extensions: Set<String>, includeClassified: Boolean, excluded: Boolean = false,
-        qualityExcluded: Boolean = false): List<MediaFile> {
+        qualityExcluded: Boolean = false, excludedFolders: Set<String> = QualityFolderExclusions.names().map { it.lowercase(java.util.Locale.ROOT) }.toSet()): List<MediaFile> {
         // NOFACE도 게시글과 경로를 연결해야 하므로 읽기 목록에는 포함합니다.
         val skipProcessing = excluded || MediaRules.isNoFacePath(parent.name.orEmpty())
         // 불투명 SAF 문서 ID도 실제 순회 중 확인한 폴더 이름으로 제외합니다.
-        val skipQuality = qualityExcluded || QualityFolderExclusions.names().any { it.equals(parent.name,ignoreCase=true) }
+        val skipQuality = qualityExcluded || parent.name.orEmpty().lowercase(java.util.Locale.ROOT) in excludedFolders
         if (!parent.canRead()) throw SecurityException(context.getString(R.string.revision6_folder_access_error, parent.uri.toString()))
         return parent.listFiles().flatMap { file ->
             if (file.isDirectory) {
-                if (file.name == "tmp" || (!includeClassified && file.name.orEmpty().matches(Regex("[0-9]+(p|x[0-9]+)")))) emptyList()
-                else listTreeVideos(file, extensions, includeClassified, skipProcessing,skipQuality)
+                if (file.name == "tmp" || (!includeClassified && CLASSIFIED_DIR_REGEX.matches(file.name.orEmpty()))) emptyList()
+                else listTreeVideos(file, extensions, includeClassified, skipProcessing, skipQuality, excludedFolders)
             }
             else if (file.name.orEmpty().substringAfterLast('.').lowercase() in extensions)
                 listOf(
@@ -255,6 +381,7 @@ object MediaLibrary {
                 }
             }
         PluginDatabaseUtil.updateMediaPath(file.path, newPath)
+        invalidateResolveCache()
         return newPath
     }
 
@@ -275,6 +402,7 @@ object MediaLibrary {
         }
         // 이동은 확정됐으므로 중단 요청이 와도 이력 경로 갱신까지 완료합니다.
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { PluginDatabaseUtil.updateMediaPath(file.path, moved) }
+        invalidateResolveCache()
         if (file.parentUri == null) MediaScannerConnection.scanFile(context, arrayOf(file.path, moved), null, null)
         return moved
     }
@@ -464,6 +592,58 @@ object MediaLibrary {
         else File(path).length()
     }.getOrDefault(0)
 
+    /** 누락 파일 재인식 시 짧은 시간 동안 반복되는 전체 DB·디스크 순회를 공유합니다. */
+    private data class ResolveSnapshot(
+        val key: String,
+        val createdAt: Long,
+        val historyByName: Map<String, List<com.junkfood.seal.database.objects.DownloadedVideoInfo>>,
+        val diskFilesByName: Map<String, List<String>>,
+    )
+    @Volatile private var resolveSnapshot: ResolveSnapshot? = null
+    private const val RESOLVE_CACHE_MS = 3_000L
+
+    /** 파일 이동·분류 후 누락 파일 재인식 스냅샷을 즉시 무효화합니다. */
+    private fun invalidateResolveCache() { resolveSnapshot = null }
+
+    /** 누락 파일 탐색에 사용할 이력·디스크 파일명 색인을 3초간 재사용합니다. */
+    private fun resolveSnapshotFor(preferences: DownloadUtil.DownloadPreferences, roots: List<File>): ResolveSnapshot {
+        val selected = preferences.selectedFolder
+        val key = "${TemporarySession.root.orEmpty()}|${preferences.sdcard}|${preferences.sdcardUri}|${selected?.root.orEmpty()}/${selected?.relative.orEmpty()}|${roots.joinToString(";") { it.absolutePath }}"
+        val now = android.os.SystemClock.elapsedRealtime()
+        resolveSnapshot?.takeIf { it.key == key && now - it.createdAt < RESOLVE_CACHE_MS }?.let { return it }
+        val history = runBlocking { PluginDatabaseUtil.getDownloadHistory() }
+        val historyByName = history.filter { it.extractor != "External" }.groupBy { MediaRules.fileName(it.videoPath) }
+        val diskByName = HashMap<String, MutableList<String>>()
+        val scanRoots = if (selected != null) {
+            if (preferences.sdcard) emptyList() else listOf(DownloadFolders.local(selected))
+        } else roots
+        val collected = ArrayList<MediaFile>()
+        for (root in scanRoots.distinctBy { it.absolutePath }) {
+            if (root.isDirectory && root.canRead()) runCatching { collectLocalFiles(root, includeClassified = true, out = collected) }
+        }
+        if (preferences.sdcard && collected.isEmpty()) {
+            val treeUri = selected?.let { DownloadFolders.document(it)?.uri } ?: Uri.parse(preferences.sdcardUri)
+            val docId = runCatching {
+                if (selected != null) android.provider.DocumentsContract.getDocumentId(treeUri)
+                else android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            }.getOrNull()
+            if (docId != null) {
+                val baseTree = Uri.parse(preferences.sdcardUri)
+                val excludedFolders = QualityFolderExclusions.names().map { it.lowercase(java.util.Locale.ROOT) }.toSet()
+                runCatching {
+                    listTreeVideosFast(baseTree, docId, treeUri.toString(), includeClassified = true,
+                        excluded = false, qualityExcluded = false, excludedFolders = excludedFolders, out = collected)
+                }
+            }
+        }
+        for (item in collected) {
+            if (selected == null || DownloadFolders.contains(selected, item.path, preferences)) {
+                diskByName.getOrPut(item.name) { ArrayList(1) }.add(item.path)
+            }
+        }
+        return ResolveSnapshot(key, now, historyByName, diskByName).also { resolveSnapshot = it }
+    }
+
     /** 이름이 유지된 파일을 하위 폴더에서 재인식하며 같은 이름이 여럿이면 임의 선택하지 않습니다. */
     fun resolveDownloadedPath(path: String, preferences: DownloadUtil.DownloadPreferences): String? {
         if (exists(path)) return path
@@ -472,22 +652,16 @@ object MediaLibrary {
         val roots = listOf(File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), "Seal"), File(videoDownloadDir),
             File(audioDownloadDir), File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), ".Seal")).distinct()
         if (!content && roots.none { it.isDirectory && it.canRead() }) return path
-        val name = if (content) Uri.parse(path).lastPathSegment?.substringAfterLast('/') ?: return path else File(path).name
-        val history = runBlocking { PluginDatabaseUtil.getDownloadHistory() }
-        val original = history.filter { it.extractor != "External" &&
-            (if (it.videoPath.startsWith("content://")) Uri.parse(it.videoPath).lastPathSegment?.substringAfterLast('/')
-            else File(it.videoPath).name) == name }
+        val name = if (content) Uri.parse(path).lastPathSegment?.substringAfterLast('/') ?: return path else MediaRules.fileName(path)
+        val snapshot = resolveSnapshotFor(preferences, roots)
+        val original = snapshot.historyByName[name].orEmpty()
         // 등록·뷰어·재사용에서 같은 백업 연결 기준을 사용합니다.
         if (original.isNotEmpty()) {
             val source = MediaRules.reconnectionSource(name, original)
             // 이미 경로를 갱신한 이력은 이전 경로를 참조하는 완료 카드에서도 재사용합니다.
             if (source == null || (original.any { it.videoPath == path } && source != path)) return null
         }
-        // 새 파일 탐색기를 만들지 않고 기존 중복 파일 검색의 이름·하위 폴더·SAF 처리를 재사용합니다.
-        val found = findExisting(VideoInfo(id = "", title = name, webpageUrl = path, ext = name.substringAfterLast('.').lowercase()),
-            preferences, setOf(name)).filter {
-                (if (it.startsWith("content://")) DocumentFile.fromSingleUri(context, Uri.parse(it))?.name else File(it).name) == name
-            }.distinct()
+        val found = snapshot.diskFilesByName[name].orEmpty().distinct().filter { exists(it) }
         return if (found.size == 1) found.single() else path.takeIf { found.isNotEmpty() }
     }
 

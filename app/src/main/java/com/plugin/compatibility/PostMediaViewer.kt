@@ -68,7 +68,8 @@ fun PostMediaViewer(paths: List<String>, initialPath: String?, onDismiss: () -> 
     var totalPages by remember(paths) { mutableIntStateOf(paths.distinct().size) }
     var originalTotal by remember(paths) { mutableIntStateOf(paths.distinct().count { !PluginMediaMetadataStore.isAiDuplicate(it) }) }
     val history by produceState<Map<String, com.junkfood.seal.database.objects.DownloadedVideoInfo>>(emptyMap(), pages, revision) {
-        value = withContext(Dispatchers.IO) { PluginDatabaseUtil.getDownloadHistory().associateBy { it.videoPath } }
+        // 뷰어를 열 때마다 전체 이력(5,000+행)을 읽지 않고 열린 게시물의 페이지 경로만 조회합니다.
+        value = withContext(Dispatchers.IO) { PluginDatabaseUtil.getDownloadHistory(pages).associateBy { it.videoPath } }
     }
     LaunchedEffect(history) {
         val savedTotal = pages.maxOfOrNull { history[it]?.postPageCount ?: 0 } ?: 0
@@ -135,14 +136,15 @@ fun PostMediaViewer(paths: List<String>, initialPath: String?, onDismiss: () -> 
     var showWallpaperDialog by remember { mutableStateOf(false) }
     if (showWallpaperDialog) com.plugin.ui.WallpaperPreviewDialog(pages.mapIndexed { index, path -> com.plugin.ui.WallpaperPageItem(path, index) }, pager.currentPage) { showWallpaperDialog = false }
     val currentPostUrl = history[pages.getOrNull(pager.currentPage)]?.videoUrl
-    val movingPost = remember(history, pager.currentPage, pages) {
+    // 게시글 전체 이동 대상은 이동 메뉴를 열 때만 해당 추출기의 경로를 조회해 일반 열람 지연을 없앱니다.
+    val movingPost by produceState(pages, moveMenu, history, pager.currentPage, pages) {
         val current = history[pages.getOrNull(pager.currentPage)]
-        // 목록 필터에 가려진 페이지도 같은 소셜 게시글이면 전체 이동에 포함합니다.
-        if (current != null && current.videoUrl.isNotBlank() && current.extractor.lowercase() in setOf("instagram", "tiktok")) history.values
-            .filter { it.extractor.equals(current.extractor, ignoreCase = true) &&
-                MediaRules.identity(it.videoUrl.substringBefore('#')) == MediaRules.identity(current.videoUrl.substringBefore('#')) }
-            .sortedBy { it.postPageIndex }.map { it.videoPath }.distinct()
-        else pages
+        if (!moveMenu || current == null || current.videoUrl.isBlank() || current.extractor.lowercase() !in setOf("instagram", "tiktok")) {
+            value = pages
+            return@produceState
+        }
+        val siblings = PluginDatabaseUtil.getSocialPostPaths(current.extractor, MediaRules.identity(current.videoUrl.substringBefore('#')))
+        value = siblings.ifEmpty { pages }
     }
     // 창 자체를 시스템 바 뒤까지 확장하고 조작부에만 여백을 줘 뒤 게시글이 비치지 않게 합니다.
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false,

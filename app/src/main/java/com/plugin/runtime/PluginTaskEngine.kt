@@ -12,6 +12,7 @@ import com.plugin.compatibility.quality
 import com.plugin.compatibility.sourceQuality
 import com.plugin.compatibility.withStoredPluginOptions
 import com.plugin.compatibility.TemporarySession
+import com.plugin.compatibility.downloadErrorReport
 import androidx.compose.runtime.snapshots.Snapshot
 
 import android.app.PendingIntent
@@ -55,6 +56,8 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -82,6 +85,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
     init {
         scope.launch(Dispatchers.Default) {
             snapshotFlow
+                .conflate()
                 .onEach { doYourWork() }
                 .map { it.countRunning() }
                 .distinctUntilChanged()
@@ -114,8 +118,10 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
             // 앱 시작에는 백업만 복원합니다. 실제 파일 확인은 화면에 표시되는 게시물에 한정합니다.
             restored = true
 
+            // 진행률(Running.progress) 틱마다 수천 건 대기열 JSON 전체를 직렬화하지 않도록 의미 있는 상태 변화만 400ms 디바운스로 저장합니다.
             snapshotFlow { TemporarySession.root to taskStateMap.toMap() }
-                .distinctUntilChanged()
+                .distinctUntilChanged { old, new -> old.first == new.first && sameBackupState(old.second, new.second) }
+                .debounce(400L)
                 .collect { (root, tasks) ->
                     runCatching { PluginTaskBackup.save(tasks, root) }.onFailure {
                         Log.e(TAG, "플러그인 대기열 백업 저장에 실패했습니다.")
@@ -151,6 +157,21 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                 }
         // 백업 복구는 새 작업 추가가 아니므로 토스트를 반복 표시하지 않습니다.
         taskStateMap.putAll(taskList)
+    }
+
+    /** 백업 저장 관점에서 Running 진행률·텍스트 변화만 제외하고 실질적 상태 동일성을 비교합니다. */
+    private fun sameBackupState(first: Map<Task, Task.State>, second: Map<Task, Task.State>): Boolean {
+        if (first.size != second.size) return false
+        for ((task, stateA) in first) {
+            val stateB = second[task] ?: return false
+            if (stateA === stateB) continue
+            if (stateA.viewState != stateB.viewState || stateA.videoInfo != stateB.videoInfo) return false
+            val dlA = stateA.downloadState
+            val dlB = stateB.downloadState
+            if (dlA is Running && dlB is Running && dlA.taskId == dlB.taskId) continue
+            if (dlA != dlB) return false
+        }
+        return true
     }
 
     /** Map의 원본 처리 흐름을 제공합니다. */
@@ -274,17 +295,25 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
         // 선택과 시작 사이에 전체 삭제가 끼어들어 상태가 사라지지 않게 합니다.
         synchronized(taskStateMap) {
             if (taskStateMap.countRunning() >= MAX_CONCURRENCY) return
-            val next = taskStateMap.toMap().entries.sortedBy { it.value.downloadState }
-                .firstOrNull { it.value.downloadState == ReadyWithInfo || it.value.downloadState == Idle }
-                ?: return
+            // 대량 대기열을 매번 복사·정렬하지 않고 ReadyWithInfo 우선, 없으면 첫 Idle을 O(N) 단일 순회로 고릅니다.
+            var nextReady: Task? = null
+            var nextIdle: Task? = null
+            for ((task, state) in taskStateMap) {
+                when (state.downloadState) {
+                    ReadyWithInfo -> { nextReady = task; break }
+                    Idle -> if (nextIdle == null) nextIdle = task
+                    else -> Unit
+                }
+            }
+            val nextKey = nextReady ?: nextIdle ?: return
             // 전역 스위치 대신 작업에 저장한 설정으로 선택해 중간에 꺼도 실행 경로를 유지합니다.
-            if (!owns(next.key)) {
-                original.doYourWork(next.key)
+            if (!owns(nextKey)) {
+                original.doYourWork(nextKey)
                 return
             }
-            when (taskStateMap[next.key]?.downloadState) {
-                Idle -> next.key.prepare()
-                ReadyWithInfo -> next.key.download()
+            when (taskStateMap[nextKey]?.downloadState) {
+                Idle -> nextKey.prepare()
+                ReadyWithInfo -> nextKey.download()
                 else -> Unit
             }
         }
@@ -342,7 +371,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                             title = viewState.title,
                             textId = R.string.fetch_info_error_msg,
                             notificationId = notificationId,
-                            report = throwable.stackTraceToString(),
+                            report = downloadErrorReport(throwable, url),
                         )
                     }
             }
@@ -381,7 +410,11 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                     }
                 }
                 (if (type is TypeInfo.SocialMedia && type.media.image)
-                        InstagramUtil.download(type.media, preferences, id, callback)
+                        // 정보 조회가 갱신한 CDN 주소를 사용해 대기열에 저장된 만료 주소로 되돌아가지 않습니다.
+                        InstagramUtil.download(
+                            type.media.copy(url = info?.originalUrl?.takeIf { InstagramUtil.safeMediaUrl(it) } ?: type.media.url),
+                            preferences, id, callback,
+                        )
                     else
                         PluginDownloadUtil.downloadVideo(
                             videoInfo = info,
@@ -392,7 +425,8 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                     .onSuccess { pathList ->
                         taskContext.ensureActive()
                         downloadState = Completed(pathList.firstOrNull(), pathList)
-                        val saved = com.plugin.compatibility.PluginDatabaseUtil.getDownloadHistory().filter { it.videoPath in pathList }
+                        // 완료 파일 경로만 DB에서 조회해 다운로드 완료마다 전체 이력(5,000+행)을 읽지 않습니다.
+                        val saved = com.plugin.compatibility.PluginDatabaseUtil.getDownloadHistory(pathList)
                         val converted = saved.firstOrNull { it.sourceQuality != null }
                         val quality = (converted ?: saved.firstOrNull())?.quality ?: pathList.firstOrNull()?.let { MediaLibrary.readMediaQuality(it) }
                         val source = converted?.sourceQuality
@@ -404,8 +438,10 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
 
                         // 같은 게시물의 나머지 페이지가 완료되기 전에는 완료 알림을 만들지 않습니다.
                         val postKey = QueueMedia.postKey(this@download)
-                        val siblings = taskStateMap.toMap().filterKeys { QueueMedia.postKey(it) == postKey }
-                        if (siblings.values.any { it.downloadState !is Completed } || !completedNotifications.add(postKey))
+                        val hasPendingSibling = taskStateMap.toMap().any { (task, st) ->
+                            st.downloadState !is Completed && QueueMedia.postKey(task) == postKey
+                        }
+                        if (hasPendingSibling || !completedNotifications.add(postKey))
                             return@onSuccess
 
                         ToastUtil.makeToastSuspend(appContext.getString(R.string.download_success_msg))
@@ -446,7 +482,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                             title = viewState.title,
                             textId = R.string.download_error_msg,
                             notificationId = notificationId,
-                            report = throwable.stackTraceToString(),
+                            report = downloadErrorReport(throwable, url),
                         )
                     }
             }
@@ -539,7 +575,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                             title = viewState.title,
                             textId = R.string.download_error_msg,
                             notificationId = notificationId,
-                            report = throwable.stackTraceToString(),
+                            report = downloadErrorReport(throwable, url),
                         )
                     }
                     .onSuccess {

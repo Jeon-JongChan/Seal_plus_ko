@@ -65,10 +65,13 @@ import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,7 +124,8 @@ import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Ac
 import com.junkfood.seal.ui.svg.DynamicColorImageVectors
 import com.junkfood.seal.ui.svg.drawablevectors.download
 import com.junkfood.seal.util.FileUtil
-import com.junkfood.seal.util.getErrorReport
+import com.plugin.compatibility.DownloadErrorReportDialog
+import com.plugin.compatibility.downloadErrorReport
 import com.junkfood.seal.util.makeToast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -130,6 +134,15 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 private const val TAG = "DownloadPageV2"
+
+/** 대기열 화면의 필터·정렬·유형별 집계 결과를 UI 스레드 밖에서 한 번에 전달합니다. */
+private data class QueueProjection(
+    val filteredMap: Map<Task, Task.State> = emptyMap(),
+    val sortedTasks: List<Pair<Task, Task.State>> = emptyList(),
+    val videoCount: Int = 0,
+    val imageCount: Int = 0,
+    val audioCount: Int = 0,
+)
 
 /** Filter의 대기열 표시와 사용자 동작을 처리합니다. */
 enum class Filter {
@@ -170,6 +183,8 @@ fun EnhancedDownloadPageV2(
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
+    var errorReport by remember { mutableStateOf<String?>(null) }
+    errorReport?.let { report -> DownloadErrorReportDialog(report) { errorReport = null } }
     var openedPost by remember { mutableStateOf<Pair<List<String>, String?>?>(null) }
     openedPost?.let { (paths, initial) -> PostMediaViewer(paths, initial) { openedPost = null } }
     var wallpaperPages by remember { mutableStateOf<List<com.plugin.ui.WallpaperPageItem>?>(null) }
@@ -184,8 +199,8 @@ fun EnhancedDownloadPageV2(
             dialogViewModel.postAction(Action.ShowSheet())
         },
         onMenuOpen = onMenuOpen,
-        onRefreshPost = { task ->
-            try { kotlinx.coroutines.withContext(Dispatchers.IO) { queue.refreshCompletedFiles(QueueMedia.postKey(task)) } }
+        onRefreshPost = { task, members ->
+            try { kotlinx.coroutines.withContext(Dispatchers.IO) { queue.refreshCompletedFiles(QueueMedia.postKey(task), members) } }
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (failure: Exception) { android.util.Log.w("DownloadPageV2", "표시 중인 파일 확인 실패", failure) }
         },
@@ -219,11 +234,8 @@ fun EnhancedDownloadPageV2(
             UiAction.Resume -> QueueMedia.members(task, queue.getTaskStateMap().toMap()).filter {
                 queue.getTaskStateMap()[it]?.downloadState is Task.DownloadState.Restartable
             }.forEach { queue.restart(it) }
-            is UiAction.CopyErrorReport -> {
-                clipboardManager.setText(
-                    AnnotatedString(getErrorReport(action.throwable, task.url))
-                )
-                context.makeToast(R.string.error_copied)
+            is UiAction.ShowErrorReport -> {
+                errorReport = downloadErrorReport(action.throwable, task.url)
             }
             UiAction.CopyVideoURL -> {
                 clipboardManager.setText(AnnotatedString(task.url))
@@ -294,7 +306,7 @@ fun DownloadPageImplV2(
     taskDownloadStateMap: SnapshotStateMap<Task, Task.State>,
     downloadCallback: () -> Unit = {},
     onMenuOpen: (() -> Unit) = {},
-    onRefreshPost: suspend (Task) -> Unit = {},
+    onRefreshPost: suspend (Task, List<Task>?) -> Unit = { _, _ -> },
     onActionPost: (Task, UiAction) -> Unit,
 ) {
     var sortByName by rememberSaveable { mutableStateOf(PluginPreferences.queueSortByName) }
@@ -303,6 +315,7 @@ fun DownloadPageImplV2(
     val pendingAi by AiMediaFilter.pending.collectAsStateWithLifecycle()
     val metadataRevision by PluginMediaMetadataStore.revision.collectAsStateWithLifecycle()
     val selectedIds = remember { mutableStateListOf<String>() }
+    val selectedIdSet by remember(selectedIds) { derivedStateOf { selectedIds.toSet() } }
     var selecting by remember { mutableStateOf(false) }
     var deletionTargets by remember { mutableStateOf<List<Task>>(emptyList()) }
     var deleteFiles by remember { mutableStateOf(false) }
@@ -311,34 +324,59 @@ fun DownloadPageImplV2(
     var groupedSnapshot by remember(taskDownloadStateMap) {
         mutableStateOf(QueueMedia.Snapshot())
     }
-    // 진행률 변경 시 전체 묶음 계산은 UI 스레드 밖에서 하고 이전 계산은 취소합니다.
+    // 진행률 변경 시 전체 묶음 계산은 UI 스레드 밖에서 하고 중간 프레임은 합쳐 이전 계산은 취소합니다.
     LaunchedEffect(taskDownloadStateMap) {
-        snapshotFlow { taskDownloadStateMap.toMap() }.collectLatest { snapshot ->
+        snapshotFlow { taskDownloadStateMap.toMap() }.conflate().collectLatest { snapshot ->
             groupedSnapshot = kotlinx.coroutines.withContext(Dispatchers.Default) {
                 val context = kotlinx.coroutines.currentCoroutineContext()
                 QueueMedia.snapshot(snapshot) { context.ensureActive() }
             }
         }
     }
-    val filteredMap = remember(groupedSnapshot.states, activeFilter, aiOnly, pendingAi, metadataRevision) {
-        groupedSnapshot.states.filter { (task, state) ->
-            activeFilter.predict(task to state) &&
-                (!aiOnly || AiMediaFilter.matches((state.downloadState as? Completed)?.filePaths.orEmpty(), pendingAi))
+    // 필터·정렬·상단 미디어 개수 집계를 UI 스레드 밖에서 한 번에 계산해 수천 건 대기열 스크롤 끊김을 없앱니다.
+    val queueProjection by produceState(
+        QueueProjection(),
+        groupedSnapshot.states,
+        listOf(activeFilter, aiOnly, pendingAi, metadataRevision, sortByName),
+    ) {
+        value = kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val filtered = LinkedHashMap<Task, Task.State>()
+            var videos = 0
+            var images = 0
+            var audios = 0
+            for ((task, state) in groupedSnapshot.states) {
+                if (!activeFilter.predict(task to state)) continue
+                if (aiOnly && !AiMediaFilter.matches((state.downloadState as? Completed)?.filePaths.orEmpty(), pendingAi)) continue
+                filtered[task] = state
+                if (task.preferences.extractAudio) audios += state.viewState.mediaCount
+                else videos += state.viewState.videoCount
+                images += state.viewState.imageCount
+            }
+            val sorted = filtered.entries
+                .map { it.key to it.value }
+                .sortMedia(sortByName, { it.first.timeCreated }, { it.second.viewState.title.ifBlank { it.first.url } })
+            QueueProjection(filtered, sorted, videos, images, audios)
         }
     }
-    val sortedTasks = remember(filteredMap, sortByName) {
-        filteredMap.toList().sortMedia(sortByName, { it.first.timeCreated }, { it.second.viewState.title.ifBlank { it.first.url } })
-    }
+    val filteredMap = queueProjection.filteredMap
+    val sortedTasks = queueProjection.sortedTasks
     val visibleTasks = remember(sortedTasks, incrementalLoading, visibleCount) {
-        if (incrementalLoading) sortedTasks.take(visibleCount) else sortedTasks
+        if (!incrementalLoading || sortedTasks.size <= visibleCount) sortedTasks
+        else sortedTasks.subList(0, visibleCount)
     }
+    // 화면이 열린 동안 이미 파일 존재를 확인한 완료 카드는 재스크롤마다 반복 검사하지 않습니다.
+    val verifiedCompleted = remember(taskDownloadStateMap) { HashSet<Pair<String, Completed>>() }
     val collectMetadata = com.plugin.PluginState.isEnabled(com.plugin.PluginId.POST_INFO) ||
         com.plugin.PluginState.isEnabled(com.plugin.PluginId.ACCOUNTS)
-    LaunchedEffect(visibleTasks.map { it.first.id to it.second.videoInfo }, collectMetadata) {
+    val collectedMetadataIds = remember { HashSet<String>() }
+    LaunchedEffect(visibleTasks, collectMetadata) {
         if (collectMetadata) kotlinx.coroutines.withContext(Dispatchers.IO) {
-            visibleTasks.forEach { (task, state) -> state.videoInfo?.let {
-                com.plugin.compatibility.SocialPostMetadataStore.collectVideoInfo(it, task.url)
-            } }
+            for ((task, state) in visibleTasks) {
+                val info = state.videoInfo ?: continue
+                if (collectedMetadataIds.add(task.id)) {
+                    com.plugin.compatibility.SocialPostMetadataStore.collectVideoInfo(info, task.url)
+                }
+            }
         }
     }
     val scope = rememberCoroutineScope()
@@ -483,7 +521,7 @@ fun DownloadPageImplV2(
                                 Text(stringResource(R.string.select_all))
                             }
                             TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
-                                deletionTargets = filteredMap.keys.filter { it.id in selectedIds }
+                                deletionTargets = filteredMap.keys.filter { it.id in selectedIdSet }
                             }) { Text(stringResource(R.string.loc_queue_delete_selected)) }
                         } else TextButton(enabled = taskDownloadStateMap.isNotEmpty(), onClick = {
                             deletionTargets = groupedSnapshot.states.keys.toList()
@@ -519,13 +557,11 @@ fun DownloadPageImplV2(
                     }
                     if (filteredMap.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            val videoCount =
-                                filteredMap.entries.sumOf { if (it.key.preferences.extractAudio) 0 else it.value.viewState.videoCount }
                             SubHeader(
                                 modifier = Modifier,
-                                videoCount = videoCount,
-                                imageCount = filteredMap.values.sumOf { it.viewState.imageCount },
-                                audioCount = filteredMap.entries.sumOf { if (it.key.preferences.extractAudio) it.value.viewState.mediaCount else 0 },
+                                videoCount = queueProjection.videoCount,
+                                imageCount = queueProjection.imageCount,
+                                audioCount = queueProjection.audioCount,
                                 isGridView = isGridView,
                                 onToggleView = { isGridView = !isGridView },
                                 onShowMenu = { selecting = !selecting; selectedIds.clear() },
@@ -539,18 +575,28 @@ fun DownloadPageImplV2(
                                 visibleTasks,
                             key = { (task, _) -> task.id },
                         ) { (task, state) ->
-                            // 실제 구성된 카드만 검사하며 설정·진행률 변경으로 전체 파일을 재검사하지 않습니다.
-                            LaunchedEffect(task.id, state.downloadState as? Completed) { onRefreshPost(task) }
+                            // 실제 구성된 미확인 완료 카드만 색인된 구성원으로 검사해 전체 대기열 복사를 없앱니다.
+                            val completedState = state.downloadState as? Completed
+                            LaunchedEffect(task.id, completedState) {
+                                if (completedState != null && verifiedCompleted.add(task.id to completedState)) {
+                                    if (verifiedCompleted.size > 2000) verifiedCompleted.clear()
+                                    onRefreshPost(task, groupedSnapshot.membersByPost[QueueMedia.postKey(task)])
+                                }
+                            }
                             val missingPages = groupedSnapshot.missingPages[task] ?: 0
+                            val isSelected = selecting && task.id in selectedIdSet
+                            val localThumbnail = remember(state.viewState.isImage, completedState?.filePath) {
+                                if (state.viewState.isImage && completedState != null) {
+                                    FileUtil.createIntentForOpeningFile(completedState.filePath)?.data?.toString()
+                                } else null
+                            }
                             with(state.viewState) {
                                 VideoCardV2(
-                                    selected = selecting && task.id in selectedIds,
-                                    modifier = Modifier.padding(bottom = 20.dp).combinedClickable(onClick = { openItem(task) }, onLongClick = { selecting = true; if (task.id !in selectedIds) selectedIds.add(task.id) }),
-                                    viewState = if (isImage && state.downloadState is Completed)
-                                        copy(thumbnailUrl = FileUtil.createIntentForOpeningFile(state.downloadState.filePath)?.data?.toString() ?: thumbnailUrl)
-                                        else this,
+                                    selected = isSelected,
+                                    modifier = Modifier.padding(bottom = 20.dp).combinedClickable(onClick = { openItem(task) }, onLongClick = { selecting = true; if (task.id !in selectedIdSet) selectedIds.add(task.id) }),
+                                    viewState = if (localThumbnail != null) copy(thumbnailUrl = localThumbnail) else this,
                                     actionButton = {
-                                        if (selecting) Checkbox(task.id in selectedIds, onCheckedChange = { openItem(task) })
+                                        if (selecting) Checkbox(task.id in selectedIdSet, onCheckedChange = { openItem(task) })
                                         else ActionButton(
                                             modifier = Modifier,
                                             downloadState = state.downloadState,
@@ -584,18 +630,25 @@ fun DownloadPageImplV2(
                             key = { (task, _) -> task.id },
                             span = { GridItemSpan(maxLineSpan) },
                         ) { (task, state) ->
-                            LaunchedEffect(task.id, state.downloadState as? Completed) { onRefreshPost(task) }
+                            val completedState = state.downloadState as? Completed
+                            LaunchedEffect(task.id, completedState) {
+                                if (completedState != null && verifiedCompleted.add(task.id to completedState)) {
+                                    if (verifiedCompleted.size > 2000) verifiedCompleted.clear()
+                                    onRefreshPost(task, groupedSnapshot.membersByPost[QueueMedia.postKey(task)])
+                                }
+                            }
                             val missingPages = groupedSnapshot.missingPages[task] ?: 0
+                            val isSelected = selecting && task.id in selectedIdSet
                             VideoListItem(
-                                selected = selecting && task.id in selectedIds,
-                                modifier = Modifier.padding(bottom = 16.dp).combinedClickable(onClick = { openItem(task) }, onLongClick = { selecting = true; if (task.id !in selectedIds) selectedIds.add(task.id) }),
+                                selected = isSelected,
+                                modifier = Modifier.padding(bottom = 16.dp).combinedClickable(onClick = { openItem(task) }, onLongClick = { selecting = true; if (task.id !in selectedIdSet) selectedIds.add(task.id) }),
                                 viewState = state.viewState,
                                 postUrl = task.url,
                                 onWallpaperClick = { onActionPost(task, UiAction.OpenWallpaper(url = task.url)) },
                                 onInstagramClick = if (com.plugin.compatibility.WallpaperHelper.isInstagramUrl(task.url)) ({ onActionPost(task, UiAction.OpenInstagram(task.url)) }) else null,
                                 stateIndicator = {
                                     Column {
-                                        if (selecting) Checkbox(task.id in selectedIds, onCheckedChange = { openItem(task) })
+                                        if (selecting) Checkbox(task.id in selectedIdSet, onCheckedChange = { openItem(task) })
                                         PostMediaDetails(state.viewState,
                                             missingPages = missingPages)
                                         ListItemStateText(modifier = Modifier.padding(top = 3.dp), downloadState = state.downloadState)

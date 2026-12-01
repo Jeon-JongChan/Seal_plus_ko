@@ -10,8 +10,26 @@ import kotlinx.serialization.json.*
 
 /** 파일 관리와 게시물 선택에 공통으로 사용하는 순수 계산 규칙입니다. */
 object MediaRules {
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "avif", "gif")
+    private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "opus", "ogg", "flac", "wav", "alac")
+    private val AV1_SKIP_CODECS = setOf("video/av01", "video/x-vnd.on2.vp9", "av1", "av01", "vp9", "vp09")
+    private val HTTP_SCHEMES = setOf("http", "https")
+    private val INSTAGRAM_HOSTS = setOf("instagram.com", "www.instagram.com")
+    private val STANDARD_PORTS = setOf(-1, 80, 443)
+    private val SAVED_SOURCE_ID_REGEX = Regex("\\[([A-Za-z0-9_-]+)](?:[-_]av1)?\\.[^.]+$")
+    private val INSTAGRAM_SHORTCODE_REGEX = Regex("^/(?:p|reel|tv)/([^/]+)/?$")
+    private val TIKTOK_ACCEPT_REGEX = Regex("^/(?:@[^/]+|share)/(?:video|photo)/[0-9]+/?$")
+    private val QUALITY_FOLDER_REGEX = Regex("[0-9]+(p|x[0-9]+)", RegexOption.IGNORE_CASE)
+    private val INVALID_FOLDER_CHARS_REGEX = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+    private val INSTAGRAM_ACCOUNT_REGEX = Regex("[a-z0-9._]{1,30}")
+    private val INSTAGRAM_RESERVED_NAMES = setOf(".", "..", "p", "reel", "reels", "tv", "accounts", "explore", "stories", "direct")
+    private val IDENTITY_INSTAGRAM_REGEX = Regex("^/(p|reel|reels|tv)/[^/]+$")
+    private val IDENTITY_TIKTOK_REGEX = Regex("^/@[^/]+/(video|photo)/[0-9]+$")
+
     /** 얼굴 분류 결과 폴더와 모든 하위 경로를 다른 플러그인 작업에서 제외합니다. */
     fun isNoFacePath(path: String): Boolean {
+        // 대다수 경로에는 "noface" 문자열이 없으므로 빠른 포함 검사로 디코딩·분할 할당을 건너뜁니다.
+        if (!path.contains("noface", ignoreCase = true)) return false
         val decoded = if (path.startsWith("content://") || path.startsWith("file://"))
             runCatching { java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path) else path
         return decoded.replace('\\', '/').split('/').any { it.substringAfterLast(':').equals("noface", true) }
@@ -19,14 +37,14 @@ object MediaRules {
 
     /** 제목과 확장자 사이에 저장된 미디어 ID를 읽습니다. */
     private fun savedSourceId(name: String): String? =
-        Regex("\\[([A-Za-z0-9_-]+)](?:[-_]av1)?\\.[^.]+$").find(name)?.groupValues?.get(1)
+        SAVED_SOURCE_ID_REGEX.find(name)?.groupValues?.get(1)
 
     /** 같은 파일명 이력 중 URL의 ID로 구분하거나 유일한 원래 경로를 선택합니다. */
     fun reconnectionSource(name: String, candidates: List<com.junkfood.seal.database.objects.DownloadedVideoInfo>): String? {
         if (savedSourceId(name) == null) return null
         val valid = candidates.filter { info ->
             val uri = runCatching { URI(info.videoUrl) }.getOrNull()
-            uri?.scheme in setOf("https", "http") && !uri?.host.isNullOrBlank()
+            uri?.scheme in HTTP_SCHEMES && !uri?.host.isNullOrBlank()
         }
         val paths = valid.map { it.videoPath }.distinct()
         // 원본 Seal의 묶음 다운로드는 개별 파일 ID와 요청 URL이 달라도 정상입니다.
@@ -39,9 +57,9 @@ object MediaRules {
     fun canReconnect(name: String, url: String): Boolean {
         val id = savedSourceId(name) ?: return false
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
-        if (uri.scheme !in setOf("https", "http") || uri.host.isNullOrBlank()) return false
-        if (uri.host.lowercase() in setOf("instagram.com", "www.instagram.com")) {
-            val shortcode = Regex("^/(?:p|reel|tv)/([^/]+)/?$").find(uri.path.orEmpty())?.groupValues?.get(1)
+        if (uri.scheme !in HTTP_SCHEMES || uri.host.isNullOrBlank()) return false
+        if (uri.host.lowercase() in INSTAGRAM_HOSTS) {
+            val shortcode = INSTAGRAM_SHORTCODE_REGEX.find(uri.path.orEmpty())?.groupValues?.get(1)
             if (shortcode != null && (shortcode == id || runCatching { instagramId(shortcode) == id }.getOrDefault(false))) return true
         }
         // 제목의 우연한 부분 문자열이 아닌 URL의 독립된 ID만 인정합니다.
@@ -50,11 +68,12 @@ object MediaRules {
     }
     /** 공식 게시물·공유 링크만 자동 분석 대상으로 허용합니다. */
     private fun acceptsTikTok(url: String): Boolean = runCatching {
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return false
         val uri = URI(url)
-        uri.scheme in setOf("http", "https") && uri.userInfo == null && uri.port in setOf(-1, 80, 443) &&
+        uri.scheme in HTTP_SCHEMES && uri.userInfo == null && uri.port in STANDARD_PORTS &&
             when (uri.host?.lowercase()) {
                 "vm.tiktok.com", "vt.tiktok.com" -> uri.path.orEmpty().trim('/').isNotEmpty()
-                "www.tiktok.com", "tiktok.com" -> Regex("^/(?:@[^/]+|share)/(?:video|photo)/[0-9]+/?$").matches(uri.path.orEmpty()) || uri.path.orEmpty().startsWith("/t/")
+                "www.tiktok.com", "tiktok.com" -> TIKTOK_ACCEPT_REGEX.matches(uri.path.orEmpty()) || uri.path.orEmpty().startsWith("/t/")
                 else -> false
             }
     }.getOrDefault(false)
@@ -63,12 +82,29 @@ object MediaRules {
     /** 일반 경로와 문서 URI에서 폴더 탭에 사용할 부모 위치를 읽습니다. */
     fun parentFolder(path: String): String = if (path.startsWith("content://"))
         runCatching { java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path).substringBeforeLast('/', path)
-    else File(path).parent.orEmpty()
+    else {
+        // Android 일반 경로는 File 객체 할당 없이 마지막 구분자로 부모를 빠르게 추출합니다.
+        if ('\\' !in path) {
+            var end = path.length
+            while (end > 1 && path[end - 1] == '/') end--
+            val slash = path.lastIndexOf('/', end - 1)
+            when {
+                slash < 0 -> ""
+                slash == 0 -> "/"
+                else -> path.substring(0, slash)
+            }
+        } else File(path).parent.orEmpty()
+    }
 
     /** 일반 경로와 문서 URI에서 디코딩된 파일 이름을 읽습니다. */
     fun fileName(path: String): String = if (path.startsWith("content://"))
         runCatching { java.net.URLDecoder.decode(path.replace("+", "%2B"), "UTF-8") }.getOrDefault(path).substringAfterLast('/')
-    else File(path).name
+    else if ('\\' !in path) {
+        var end = path.length
+        while (end > 1 && path[end - 1] == '/') end--
+        val slash = path.lastIndexOf('/', end - 1)
+        if (slash < 0) path.substring(0, end) else path.substring(slash + 1, end)
+    } else File(path).name
 
     /**
      * AI 복제 파일의 원본을 같은 폴더의 이름으로 찾습니다(복제의 복제는 최초 원본까지 거슬러 올라갑니다).
@@ -119,10 +155,16 @@ object MediaRules {
         if (current == root || root.isEmpty() && current.endsWith("/document")) root else current.trimEnd('/').substringBeforeLast('/', "").ifEmpty { if (root == "/") "/" else root }
 
     /** 파일 확장자와 실제 트랙 MIME로 전체·영상·이미지·오디오 탭을 구분합니다. */
-    fun mediaKind(path: String, codec: String = ""): Int = when {
-        codec.startsWith("image/") || path.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "avif", "gif") -> 2
-        codec.startsWith("audio/") || path.substringAfterLast('.').lowercase() in setOf("mp3", "m4a", "aac", "opus", "ogg", "flac", "wav", "alac") -> 3
-        else -> 1
+    fun mediaKind(path: String, codec: String = ""): Int {
+        if (codec.startsWith("image/")) return 2
+        if (codec.startsWith("audio/")) return 3
+        val dot = path.lastIndexOf('.')
+        if (dot >= 0 && dot < path.length - 1) {
+            val ext = path.substring(dot + 1).lowercase()
+            if (ext in IMAGE_EXTENSIONS) return 2
+            if (ext in AUDIO_EXTENSIONS) return 3
+        }
+        return 1
     }
 
     /** 코덱 MIME를 저장값 변경 없이 사용자에게 읽기 쉬운 이름으로 표시합니다. */
@@ -199,7 +241,7 @@ object MediaRules {
 
     /** 기존 앱에서 생성한 영상·이미지 화질 폴더 이름을 인식합니다. */
     // ponytail: 구버전 생성 기록이 없어 이름으로 판별합니다. 동명 수동 폴더까지 구분하려면 생성 경로 메타데이터가 필요합니다.
-    fun isQualityFolder(name: String): Boolean = name.matches(Regex("[0-9]+(p|x[0-9]+)", RegexOption.IGNORE_CASE))
+    fun isQualityFolder(name: String): Boolean = QUALITY_FOLDER_REGEX.matches(name)
 
     /** 표의 코덱별 경계를 그대로 사용하며 JSON에서 조정한 H.264 경계도 비례 반영합니다. */
     fun videoThreshold(height: Int, h264: Double, highFps: Boolean, codec: String,
@@ -237,7 +279,7 @@ object MediaRules {
         fallback == "Images" && it == "이미지"
     }?.takeIf {
         it.isNotBlank() && it.length <= 64 && it == it.trim() && it !in setOf(".", "..") &&
-            !it.endsWith('.') && !it.contains(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"))
+            !it.endsWith('.') && !INVALID_FOLDER_CHARS_REGEX.containsMatchIn(it)
     } ?: fallback
 
     /** 빈 이름은 하위 폴더 생략으로 보존하고 잘못된 이름만 기본값으로 복구합니다. */
@@ -324,8 +366,7 @@ object MediaRules {
             uri.path.orEmpty().split('/').any { it in setOf("playlist", "playlists") }
     }.getOrDefault(false)
     /** 이미 AV1·VP9인 영상은 대체·복제 모두 재인코딩하지 않습니다. */
-    fun needsAv1Encoding(codec: String): Boolean = codec.lowercase() !in
-        setOf("video/av01", "video/x-vnd.on2.vp9", "av1", "av01", "vp9", "vp09")
+    fun needsAv1Encoding(codec: String): Boolean = codec.lowercase() !in AV1_SKIP_CODECS
     /** 지원 컨테이너만 허용하고 저장 값이 없거나 손상되면 MP4를 사용합니다. */
     fun videoContainer(value: String): String = value.lowercase().takeIf { it in setOf("mp4", "mkv") } ?: "mp4"
 
@@ -333,6 +374,8 @@ object MediaRules {
     fun sameFilePath(first: String?, second: String): Boolean {
         if (first == null) return false
         if (first == second) return true
+        // 문서 URI는 문자열 동등성만 인정하므로 URI 파싱과 예외 비용을 건너뜁니다.
+        if (first.startsWith("content://") || second.startsWith("content://")) return false
         return runCatching {
             /** 일반 경로·file URI만 로컬 파일로 변환합니다. */
             fun localPath(value: String): File? {
@@ -353,11 +396,11 @@ object MediaRules {
 
     /** 음원 요청을 제외한 인스타그램 게시물은 종류 선택 없이 먼저 분석합니다. */
     fun usesInstagramMediaApi(url: String, mediaSelection: Int, extractAudio: Boolean): Boolean =
-        !extractAudio && runCatching {
+        !extractAudio && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) && runCatching {
             val uri = URI(url)
-            uri.scheme?.lowercase() in setOf("http", "https") && uri.userInfo == null &&
-                uri.host?.lowercase() in setOf("instagram.com", "www.instagram.com") &&
-                uri.port in setOf(-1, 80, 443) &&
+            uri.scheme?.lowercase() in HTTP_SCHEMES && uri.userInfo == null &&
+                uri.host?.lowercase() in INSTAGRAM_HOSTS &&
+                uri.port in STANDARD_PORTS &&
                 uri.path.orEmpty().trim('/').isNotEmpty()
         }.getOrDefault(false)
 
@@ -427,16 +470,15 @@ object MediaRules {
         val value = input.trim()
         val account = if (value.startsWith("https://") || value.startsWith("http://")) {
             val uri = runCatching { URI(value) }.getOrNull() ?: return null
-            if (uri.host?.lowercase() !in setOf("instagram.com", "www.instagram.com") ||
-                uri.userInfo != null || uri.port !in setOf(-1, 80, 443)) return null
+            if (uri.host?.lowercase() !in INSTAGRAM_HOSTS ||
+                uri.userInfo != null || uri.port !in STANDARD_PORTS) return null
             val parts = uri.path.orEmpty().trim('/').split('/')
             if (parts.size != 1) return null
             parts.single()
         } else value.removePrefix("@")
         // 게시물·로그인 경로와 점만 있는 경로를 계정으로 저장하지 않습니다.
         return account.lowercase().takeIf {
-            it.matches(Regex("[a-z0-9._]{1,30}")) &&
-                it !in setOf(".", "..", "p", "reel", "reels", "tv", "accounts", "explore", "stories", "direct")
+            INSTAGRAM_ACCOUNT_REGEX.matches(it) && it !in INSTAGRAM_RESERVED_NAMES
         }
     }
 
@@ -453,29 +495,30 @@ object MediaRules {
 
     /** 추적 매개변수와 공유 주소 형식 차이를 제외한 다운로드 식별자를 만듭니다. */
     fun identity(url: String): String {
+        // 외부 로컬 파일 경로나 content URI는 예외를 유발하는 URI 파싱 없이 즉시 반환합니다.
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return url
         val uri = runCatching { URI(url) }.getOrNull() ?: return url
         val host = uri.host?.lowercase()?.removePrefix("www.") ?: return url
-        val query =
-            uri.rawQuery.orEmpty().split('&').associate {
-                it.substringBefore('=') to it.substringAfter('=', "")
-            }
         val path = uri.path.orEmpty().trimEnd('/')
         val id =
             when {
                 host == "youtu.be" -> "youtube:${path.removePrefix("/")}"
-                host == "youtube.com" || host == "m.youtube.com" ->
-                    query["v"]?.let { "youtube:$it" }
+                host == "youtube.com" || host == "m.youtube.com" -> {
+                    val v = uri.rawQuery?.split('&')?.firstOrNull { it.startsWith("v=") }?.substring(2)
+                    v?.let { "youtube:$it" }
                         ?: if (path.startsWith("/shorts/") || path.startsWith("/live/"))
                             "youtube:${path.substringAfterLast('/')}"
                         else "$host$path?${uri.rawQuery.orEmpty()}"
-                host == "instagram.com" && Regex("^/(p|reel|reels|tv)/[^/]+$").matches(path) ->
+                }
+                host == "instagram.com" && IDENTITY_INSTAGRAM_REGEX.matches(path) ->
                     "instagram:${path.substringAfterLast('/')}"
-                host.endsWith("tiktok.com") && Regex("^/@[^/]+/(video|photo)/[0-9]+$").matches(path) ->
+                host.endsWith("tiktok.com") && IDENTITY_TIKTOK_REGEX.matches(path) ->
                     "tiktok:${path.substringAfterLast('/')}"
                 else -> "$host$path?${uri.rawQuery.orEmpty()}"
             }
         // 혼합 게시물의 각 이미지·영상은 서로 다른 파일로 취급합니다.
-        return id + uri.fragment.orEmpty().takeIf { it.startsWith("seal-media=") }.orEmpty()
+        val fragment = uri.fragment.orEmpty()
+        return if (fragment.startsWith("seal-media=")) id + fragment else id
     }
 
     /** 인스타그램 게시물 단축 코드를 서버의 숫자 미디어 ID로 변환합니다. */

@@ -16,19 +16,23 @@ object QueueMedia {
             filePaths = completed.filePaths.map { if (MediaRules.sameFilePath(it, oldPath)) newPath else it }.distinct()))
     }
 
-    /** 한 번의 계산으로 카드 상태·삭제 수·재시도 표시를 함께 전달하는 불변 UI 자료입니다. */
+    /** 한 번의 계산으로 카드 상태·삭제 수·재시도 표시와 게시물별 구성원 색인을 함께 전달하는 불변 UI 자료입니다. */
     data class Snapshot(
         val states: Map<Task, Task.State> = emptyMap(),
         val missingPages: Map<Task, Int> = emptyMap(),
         val retryable: Set<Task> = emptySet(),
+        val membersByPost: Map<String, List<Task>> = emptyMap(),
     )
 
     /** 게시물 단위 알림과 열람에 사용할 식별자입니다. */
     fun postKey(task: Task): String {
+        task.cachedPostKey?.let { return it }
         val url = (task.type as? Task.TypeInfo.SocialMedia)?.media?.postUrl
             ?: task.url.takeIf { !task.preferences.extractAudio && MediaRules.usesSocialMediaApi(it, false) &&
-                MediaRules.instagramAccount(it) == null } ?: return task.id
-        return "post:${MediaRules.identity(url.substringBefore('#'))}"
+                MediaRules.instagramAccount(it) == null }
+        val computed = if (url == null) task.id else "post:${MediaRules.identity(url.substringBefore('#'))}"
+        task.cachedPostKey = computed
+        return computed
     }
 
     /** 게시물 페이지 순서대로 완료된 파일을 모읍니다. */
@@ -63,29 +67,37 @@ object QueueMedia {
     /** 게시물별 집계를 한 번만 수행하며 취소된 이전 계산은 UI에 전달하지 않습니다. */
     fun snapshot(states: Map<Task, Task.State>, checkCancelled: () -> Unit = {}): Snapshot {
         val posts = states.entries.groupBy { checkCancelled(); key(it.key) }
-        val cards = LinkedHashMap<Task, Task.State>()
-        val missingPages = LinkedHashMap<Task, Int>()
+        val cards = LinkedHashMap<Task, Task.State>(posts.size * 2)
+        val missingPages = LinkedHashMap<Task, Int>(posts.size * 2)
         val retryable = LinkedHashSet<Task>()
-        for (attempts in posts.values) {
+        val membersByPost = HashMap<String, List<Task>>(posts.size * 2)
+        for ((postKey, attempts) in posts) {
             checkCancelled()
-            val entries = latest(attempts)
-            val first = entries.minBy { it.key.timeCreated }
+            membersByPost[postKey] = attempts.map { it.key }
+            val entries = if (attempts.size <= 1) attempts else latest(attempts)
+            val first = if (entries.size == 1) entries[0] else entries.minBy { it.key.timeCreated }
             val downloads = entries.map { it.value.downloadState }
             // 같은 파일의 메타데이터는 집계 한 번에 한 번만 조회합니다.
-            val duplicatePaths = downloads.filterIsInstance<Task.DownloadState.Completed>()
-                .flatMap { it.filePaths }.distinct().filter { PluginMediaMetadataStore.isAiDuplicate(it) }.toSet()
+            val duplicatePaths = HashSet<String>()
+            for (download in downloads) {
+                if (download is Task.DownloadState.Completed) {
+                    for (path in download.filePaths) {
+                        if (PluginMediaMetadataStore.isAiDuplicate(path)) duplicatePaths.add(path)
+                    }
+                }
+            }
             val paths = downloads.map { (it as? Task.DownloadState.Completed)?.takeUnless { it.missing }?.filePaths.orEmpty().distinct() }
-            val duplicates = paths.flatten().toSet().count { it in duplicatePaths }
+            val duplicates = if (duplicatePaths.isEmpty()) 0 else paths.flatten().toSet().count { it in duplicatePaths }
             val counts = entries.mapIndexed { index, entry ->
                 if (entry.key.type is Task.TypeInfo.SocialMedia) 1
                 else maxOf(1, entry.value.viewState.mediaCount, paths[index].count { it !in duplicatePaths })
             }
             val originalCount = counts.sum()
-            val active = downloads.minOrNull()!!
+            val active = if (downloads.size == 1) downloads[0] else downloads.minOrNull()!!
             val state = when (active) {
                 is Task.DownloadState.Completed -> {
                     val completed = downloads.filterIsInstance<Task.DownloadState.Completed>()
-                    val files = paths.flatten().distinct()
+                    val files = if (paths.size == 1) paths[0] else paths.flatten().distinct()
                     Task.DownloadState.Completed(completed.firstOrNull { !it.missing }?.filePath ?: files.firstOrNull(),
                         files, completed.all { it.missing })
                 }
@@ -108,14 +120,14 @@ object QueueMedia {
             val images = entries.indices.sumOf { index ->
                 val entry = entries[index]
                 if ((entry.key.type as? Task.TypeInfo.SocialMedia)?.media?.image ?: entry.value.viewState.isImage)
-                    counts[index] + paths[index].count { it in duplicatePaths } else 0
+                    counts[index] + if (duplicatePaths.isEmpty()) 0 else paths[index].count { it in duplicatePaths } else 0
             }
             cards[first.key] = first.value.copy(downloadState = state,
                 viewState = first.value.viewState.copy(mediaCount = total,
                     isImage = images == originalCount + duplicates, imageCount = images, videoCount = originalCount + duplicates - images,
                     completedCount = entries.indices.sumOf { index ->
                         if (entries[index].key.type is Task.TypeInfo.SocialMedia)
-                            (if (paths[index].any { it !in duplicatePaths }) 1 else 0) + paths[index].count { it in duplicatePaths }
+                            (if (paths[index].any { it !in duplicatePaths }) 1 else 0) + if (duplicatePaths.isEmpty()) 0 else paths[index].count { it in duplicatePaths }
                         else paths[index].size
                     },
                     width = largest?.width ?: 0, height = largest?.height ?: 0,
@@ -138,6 +150,6 @@ object QueueMedia {
             }
             if (attempts.any { it.value.downloadState is Task.DownloadState.Restartable }) retryable.add(first.key)
         }
-        return Snapshot(cards, missingPages, retryable)
+        return Snapshot(cards, missingPages, retryable, membersByPost)
     }
 }

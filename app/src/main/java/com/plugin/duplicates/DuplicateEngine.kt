@@ -161,7 +161,9 @@ class DuplicateEngine(private val context: Context, private val options: Duplica
                 val (stamp, modified) = stamps.getValue(file.path)
                 val sha = hash(file.path)
                 // 크기·수정시각이 보존된 외부 교체도 잡고 비싼 디코딩·추론만 재사용합니다.
-                var feature = if (modified > 0) store.cached(file.path, options.model, stamp)?.takeIf { it.media.sha256 == sha } else null
+                val cached = if (modified > 0) store.cached(file.path, options.model, stamp)?.takeIf { it.media.sha256 == sha } else null
+                var feature = cached
+                var dirty = cached == null
                 if (feature == null) {
                     val quality = MediaLibrary.readMediaQuality(file.path) ?: file.quality
                     val media = DuplicateMedia(file.path, file.name, file.bytes, modified, quality?.width ?: 0,
@@ -177,9 +179,11 @@ class DuplicateEngine(private val context: Context, private val options: Duplica
                     feature = feature.copy(frames = try { frames(feature.media) }
                         catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
                         catch (_: Exception) { failures++; emptyList() })
+                    dirty = true
                 }
                 val current = feature
-                store.cache(current, options.model, stamp)
+                // 변경 없는 캐시 적중 항목은 JSON 재인코딩과 SQLite 중복 쓰기를 생략합니다.
+                if (dirty) store.cache(current, options.model, stamp)
                 var match = exact; var score = if (exact != null) 1.0 else 0.0
                 if (match == null && current.frames.isNotEmpty()) {
                     for (id in indexes.getValue(current.media.video).candidates(current.frames.first().hash, options.preset.distance)) {

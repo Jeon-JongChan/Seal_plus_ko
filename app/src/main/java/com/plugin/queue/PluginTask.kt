@@ -34,13 +34,24 @@ data class PluginTask(
     override fun equals(other: Any?): Boolean = other is PluginTask &&
         url == other.url && type == other.type && preferences == other.preferences && id == other.id
 
+    @Transient
+    private var cachedHashCode: Int = 0
+
+    // url·type·extractAudio는 불변이므로 게시물 그룹 키를 작업당 한 번만 계산해 반복 URI 파싱을 제거합니다.
+    @Transient
+    internal var cachedPostKey: String? = null
+
     /** 요청의 동등성과 같은 필드만 해시에 포함합니다. */
     override fun hashCode(): Int {
-        // 배열의 기존 해시 계산 순서는 보존하고 대기열 조회마다 생기던 임시 배열만 없앱니다.
+        val cached = cachedHashCode
+        if (cached != 0) return cached
+        // 배열의 기존 해시 계산 순서는 보존하고 대기열 조회마다 생기던 임시 배열과 반복 계산을 없앱니다.
         var result = 31 + url.hashCode()
         result = 31 * result + type.hashCode()
         result = 31 * result + preferences.hashCode()
-        return 31 * result + id.hashCode()
+        result = 31 * result + id.hashCode()
+        cachedHashCode = result
+        return result
     }
 
     /** 플러그인 전용 입력 유형입니다. */

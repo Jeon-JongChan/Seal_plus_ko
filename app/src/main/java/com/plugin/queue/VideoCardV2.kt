@@ -265,41 +265,75 @@ fun VideoCardV2(
 
 
 @Composable
-/** CardImage에 필요한 화면 구성 또는 처리 규칙을 제공합니다. */
+/** CardImage에 필요한 다운샘플링 썸네일 표시를 제공합니다. */
 private fun CardImage(modifier: Modifier = Modifier, thumbnailModel: Any? = null) {
+    val cardModifier = modifier
+        .padding()
+        .fillMaxWidth()
+        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
     if (thumbnailModel != null) {
-        AsyncImageImpl(
-            modifier =
-                modifier
-                    .padding()
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true),
-            model = thumbnailModel,
+        if (androidx.compose.ui.platform.LocalInspectionMode.current) {
+            AsyncImageImpl(
+                modifier = cardModifier,
+                model = thumbnailModel,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+            )
+            return
+        }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val request = androidx.compose.runtime.remember(context, thumbnailModel) {
+            coil.request.ImageRequest.Builder(context)
+                .data(thumbnailModel)
+                .size(640, 360)
+                .precision(coil.size.Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(150)
+                .build()
+        }
+        coil.compose.AsyncImage(
+            modifier = cardModifier,
+            model = request,
             contentDescription = null,
             contentScale = ContentScale.Crop,
         )
     } else {
         Surface(
-            modifier =
-                modifier
-                    .padding()
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true),
+            modifier = cardModifier,
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
         ) {}
     }
 }
 
 @Composable
-/** ListItemImage에 필요한 화면 구성 또는 처리 규칙을 제공합니다. */
+/** ListItemImage에 필요한 다운샘플링 썸네일 표시를 제공합니다. */
 private fun ListItemImage(modifier: Modifier = Modifier, thumbnailModel: Any? = null) {
+    val thumbModifier = Modifier.width(160.dp)
+        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+        .clip(MaterialTheme.shapes.extraSmall)
     if (thumbnailModel != null) {
-        AsyncImageImpl(
-            model = thumbnailModel,
-            modifier =
-                Modifier.width(160.dp)
-                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
-                    .clip(MaterialTheme.shapes.extraSmall),
+        if (androidx.compose.ui.platform.LocalInspectionMode.current) {
+            AsyncImageImpl(
+                model = thumbnailModel,
+                modifier = thumbModifier,
+                contentScale = ContentScale.Crop,
+                contentDescription = null,
+            )
+            return
+        }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val request = androidx.compose.runtime.remember(context, thumbnailModel) {
+            coil.request.ImageRequest.Builder(context)
+                .data(thumbnailModel)
+                .size(360, 203)
+                .precision(coil.size.Precision.INEXACT)
+                .allowRgb565(true)
+                .crossfade(150)
+                .build()
+        }
+        coil.compose.AsyncImage(
+            model = request,
+            modifier = thumbModifier,
             contentScale = ContentScale.Crop,
             contentDescription = null,
         )
