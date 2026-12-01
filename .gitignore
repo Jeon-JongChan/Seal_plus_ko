@@ -19,6 +19,7 @@ build/
 /keystore.properties
 /AndroidKeys/
 .kotlin
+.tools/
 .graphify/
 .codex
 .docs

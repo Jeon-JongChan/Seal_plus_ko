@@ -1,7 +1,7 @@
 ﻿# 새 Android 프로젝트에서 사용하는 기본값입니다. 앱 실행 전 ApplicationId를 지정하세요.
 @{
     BuildTask = ':app:assembleGenericDebug'
-    ApkDirectory = 'app/build/outputs/apk/generic/debug'
+    ApkDirectory = '.tools/build/app/outputs/apk/generic/debug'
     ApplicationId = 'com.junkfood.seal.debug'
     ApiLevel = 35
     BuildToolsVersion = '34.0.0'

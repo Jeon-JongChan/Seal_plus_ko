@@ -13,8 +13,8 @@ if ((Test-Path "$PSScriptRoot/native/rife/Build.ps1") -and -not (Test-Path "$PSS
     & "$PSScriptRoot/native/rife/Build.ps1"
 }
 if (-not $Tasks) { $Tasks = @($PortableProject.BuildTask) }
-# 다른 실행 권한으로 시작한 데몬을 재사용하지 않으며 프로젝트의 구성 캐시는 유지합니다.
-$options = @('--no-daemon', '--console=plain', '--max-workers=2', '-Pkotlin.compiler.execution.strategy=in-process')
+# 다른 실행 권한으로 시작한 데몬을 재사용하지 않으며 프로젝트 캐시는 .tools 아래에 둡니다.
+$options = @('--no-daemon', '--console=plain', '--max-workers=2', '-Pkotlin.compiler.execution.strategy=in-process', '--project-cache-dir', "$ProjectRoot/.tools/gradle-project-cache")
 if ($Offline) { $options += '--offline' }
 Push-Location $ProjectRoot
 try {
@@ -25,7 +25,7 @@ try {
     $ErrorActionPreference = 'Stop'
     if ($buildExitCode -ne 0) { throw "Gradle 실패 ($buildExitCode). $LogRoot/build.log를 확인하세요." }
     # 이번 빌드에서 갱신한 APK·AAB만 결과로 표시합니다.
-    $outputs = @(Get-ChildItem -LiteralPath "$ProjectRoot/app/build/outputs" -Recurse -File -ErrorAction SilentlyContinue |
+    $outputs = @(Get-ChildItem -LiteralPath "$ProjectRoot/.tools/build/app/outputs" -Recurse -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -in '.apk', '.aab' -and $_.LastWriteTimeUtc -ge $buildStartedUtc })
     $outputs | ForEach-Object { Write-Host "빌드 결과: $($_.FullName)" }
     if (-not $outputs) { Write-Host '새로 생성된 APK가 없습니다. 변경 없는 작업의 기존 결과는 해당 출력 폴더에서 확인하세요.' }

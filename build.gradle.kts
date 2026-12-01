@@ -15,10 +15,14 @@ buildscript {
     }
 }
 
-// 루트 Gradle 보고서는 포터블 폴더에 모으되 clean이 도구·캐시까지 지우지 않게 분리합니다.
-layout.buildDirectory.set(layout.projectDirectory.dir(".build/gradle-output"))
+// 루트·하위 모듈의 모든 빌드 생성물을 .tools/build 아래에 모으고 clean은 해당 폴더만 정리합니다.
+val sharedBuildRoot = layout.projectDirectory.dir(".tools/build")
+layout.buildDirectory.set(sharedBuildRoot.dir("root"))
+subprojects {
+    layout.buildDirectory.set(sharedBuildRoot.dir(name))
+}
 
 tasks.register("clean", Delete::class) {
-    delete(rootProject.layout.buildDirectory)
+    delete(sharedBuildRoot)
 }
 
