@@ -25,4 +25,18 @@ interface PluginTaskDownloader {
 
     /** 호출자가 중단한 작업을 대기열에서 제거합니다. */
     fun remove(task: PluginTask): Boolean
+
+    /** 다수 작업과 게시물 키를 한 번에 제거합니다. */
+    fun removeBatch(tasks: Collection<PluginTask>, postKeys: Set<String> = emptySet()): Int =
+        tasks.count { remove(it) }
+
+    /** 파일 삭제 실패·키 불일치를 무시하고 메모리와 백업에서 대기열 데이터를 강제로 제거합니다. */
+    fun forceRemove(
+        tasks: Collection<PluginTask> = emptyList(),
+        postKeys: Set<String> = emptySet(),
+        predicate: ((PluginTask, PluginTask.State) -> Boolean)? = null,
+    ): Int = removeBatch(tasks, postKeys)
+
+    /** 다운로드 이력 DB에 남아 있는 완료 항목 중 대기열에 없는 항목을 일괄 복구합니다. */
+    suspend fun restoreFromHistory(): Int = 0
 }

@@ -191,6 +191,56 @@ fun EnhancedDownloadPageV2(
     wallpaperPages?.let { pages ->
         com.plugin.ui.WallpaperPreviewDialog(pages) { wallpaperPages = null }
     }
+    /** 단일·선택·전체 삭제를 하나의 IO 작업과 단일 스냅샷 일괄 제거로 처리합니다. */
+    fun deleteCards(cards: List<Task>, deleteFiles: Boolean) {
+        if (cards.isEmpty()) return
+        val snapshot = queue.getTaskStateMap().toMap()
+        val postKeys = cards.mapTo(HashSet()) { QueueMedia.postKey(it) }
+        val members = LinkedHashSet<Task>()
+        cards.forEach { card -> members.addAll(QueueMedia.deletionTargets(card, snapshot)) }
+        scope.launch(Dispatchers.IO) {
+            val removable = ArrayList<Task>(members.size)
+            val failedPosts = HashSet<String>()
+            var fileDeleteFailed = false
+            members.forEach { member ->
+                val completed = snapshot[member]?.downloadState as? Completed
+                runCatching { queue.cancel(member) }
+                if (deleteFiles && completed != null && !completed.missing) {
+                    val results = completed.filePaths.map { path ->
+                        com.plugin.compatibility.CompatibilityFiles.deleteFile(path).onSuccess {
+                            com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true)
+                        }
+                    }
+                    if (results.any { it.isFailure }) {
+                        fileDeleteFailed = true
+                        failedPosts.add(QueueMedia.postKey(member))
+                        return@forEach
+                    }
+                }
+                if (completed?.missing == true) completed.filePaths.forEach { path ->
+                    runCatching { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true) }
+                }
+                removable.add(member)
+            }
+            if (fileDeleteFailed) context.makeToast(R.string.loc_file_delete_failed)
+            val removablePostKeys = postKeys.filterNotTo(HashSet()) { it in failedPosts }
+            queue.removeBatch(removable, removablePostKeys)
+        }
+    }
+    /** 파일 삭제 결과와 무관하게 대기열 메모리·백업 데이터를 강제로 제거합니다. */
+    fun forceDeleteCards(cards: List<Task>, canceledOnly: Boolean) {
+        val postKeys = cards.mapTo(HashSet()) { QueueMedia.postKey(it) }
+        scope.launch(Dispatchers.IO) {
+            val removed = queue.forceRemove(
+                tasks = cards,
+                postKeys = postKeys,
+                predicate = if (canceledOnly) ({ _, state ->
+                    state.downloadState is Error || state.downloadState is Canceled
+                }) else null,
+            )
+            com.junkfood.seal.util.ToastUtil.makeToastSuspend("강제 삭제 완료: ${removed}개 항목 제거")
+        }
+    }
     DownloadPageImplV2(
         modifier = modifier,
         taskDownloadStateMap = queue.getTaskStateMap(),
@@ -204,34 +254,30 @@ fun EnhancedDownloadPageV2(
             catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
             catch (failure: Exception) { android.util.Log.w("DownloadPageV2", "표시 중인 파일 확인 실패", failure) }
         },
+        onDeleteBatch = { cards, removeFiles ->
+            view.slightHapticFeedback()
+            deleteCards(cards, removeFiles)
+        },
+        onForceDelete = { cards, canceledOnly ->
+            view.slightHapticFeedback()
+            forceDeleteCards(cards, canceledOnly)
+        },
+        onRestoreHistory = {
+            view.slightHapticFeedback()
+            scope.launch(Dispatchers.IO) {
+                val restored = queue.restoreFromHistory()
+                com.junkfood.seal.util.ToastUtil.makeToastSuspend(
+                    if (restored > 0) "이력에서 ${restored}개 항목을 복구했습니다."
+                    else "복구할 완료 이력이 없습니다."
+                )
+            }
+        },
     ) { task, action ->
         view.slightHapticFeedback()
         when (action) {
             UiAction.Cancel -> QueueMedia.members(task, queue.getTaskStateMap().toMap()).forEach { queue.cancel(it) }
-            UiAction.Delete, UiAction.DeleteFiles -> {
-                val snapshot = queue.getTaskStateMap().toMap()
-                // 삭제된 과거 완료 시도와 오류 시도가 같은 게시물로 묶여 있어도 카드 구성원 전체를 제거합니다.
-                val targets = QueueMedia.deletionTargets(task, snapshot)
-                scope.launch(Dispatchers.IO) {
-                    targets.forEach { member ->
-                        val completed = snapshot[member]?.downloadState as? Completed
-                        runCatching { queue.cancel(member) }
-                        if (action == UiAction.DeleteFiles && completed != null && !completed.missing) {
-                            val results = completed.filePaths.map { path ->
-                                com.plugin.compatibility.CompatibilityFiles.deleteFile(path).onSuccess { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true) }
-                            }
-                            if (results.any { it.isFailure }) {
-                                context.makeToast(R.string.loc_file_delete_failed)
-                                return@forEach
-                            }
-                        }
-                        if (completed?.missing == true) completed.filePaths.forEach { path ->
-                            runCatching { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true) }
-                        }
-                        queue.remove(member)
-                    }
-                }
-            }
+            UiAction.Delete -> deleteCards(listOf(task), deleteFiles = false)
+            UiAction.DeleteFiles -> deleteCards(listOf(task), deleteFiles = true)
             UiAction.Resume -> QueueMedia.members(task, queue.getTaskStateMap().toMap()).filter {
                 queue.getTaskStateMap()[it]?.downloadState is Task.DownloadState.Restartable
             }.forEach { queue.restart(it) }
@@ -308,6 +354,9 @@ fun DownloadPageImplV2(
     downloadCallback: () -> Unit = {},
     onMenuOpen: (() -> Unit) = {},
     onRefreshPost: suspend (Task, List<Task>?) -> Unit = { _, _ -> },
+    onDeleteBatch: ((List<Task>, Boolean) -> Unit)? = null,
+    onForceDelete: ((List<Task>, Boolean) -> Unit)? = null,
+    onRestoreHistory: (() -> Unit)? = null,
     onActionPost: (Task, UiAction) -> Unit,
 ) {
     var sortByName by rememberSaveable { mutableStateOf(PluginPreferences.queueSortByName) }
@@ -320,6 +369,7 @@ fun DownloadPageImplV2(
     var selecting by remember { mutableStateOf(false) }
     var deletionTargets by remember { mutableStateOf<List<Task>>(emptyList()) }
     var deleteFiles by remember { mutableStateOf(false) }
+    var confirmForceClearCanceled by remember { mutableStateOf(false) }
     var incrementalLoading by rememberSaveable { mutableStateOf(PluginPreferences.queueIncrementalLoading) }
     var visibleCount by remember(activeFilter, sortByName, incrementalLoading, aiOnly) { mutableIntStateOf(5) }
     var groupedSnapshot by remember(taskDownloadStateMap) {
@@ -524,12 +574,28 @@ fun DownloadPageImplV2(
                             TextButton(enabled = selectedIds.isNotEmpty(), onClick = {
                                 deletionTargets = filteredMap.keys.filter { it.id in selectedIdSet }
                             }) { Text(stringResource(R.string.loc_queue_delete_selected)) }
-                        } else TextButton(enabled = taskDownloadStateMap.isNotEmpty(), onClick = {
-                            deletionTargets = groupedSnapshot.states.keys.toList()
-                        }) { Text(stringResource(R.string.loc_queue_delete_all)) }
+                        } else {
+                            // 전체 삭제는 다른 탭의 완료 항목을 건드리지 않고 현재 선택된 탭에 표시된 항목만 대상으로 합니다.
+                            TextButton(enabled = filteredMap.isNotEmpty(), onClick = {
+                                deletionTargets = filteredMap.keys.toList()
+                            }) { Text(stringResource(R.string.loc_queue_delete_all)) }
+                            if (onRestoreHistory != null && activeFilter in setOf(Filter.All, Filter.Finished)) {
+                                TextButton(onClick = onRestoreHistory) {
+                                    Text("이력에서 복구")
+                                }
+                            }
+                        }
+                    }
+                    if (activeFilter == Filter.Canceled && filteredMap.isNotEmpty() && onForceDelete != null) {
+                        TextButton(onClick = { confirmForceClearCanceled = true }) {
+                            Text("취소·오류 강제 삭제", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                     if (activeFilter == Filter.Deleted && filteredMap.isNotEmpty()) {
-                        TextButton(onClick = { filteredMap.keys.toList().forEach { onActionPost(it, UiAction.Delete) } }) {
+                        TextButton(onClick = {
+                            val targets = filteredMap.keys.toList()
+                            onDeleteBatch?.invoke(targets, false) ?: targets.forEach { onActionPost(it, UiAction.Delete) }
+                        }) {
                             Text(stringResource(R.string.loc_clean_deleted))
                         }
                     }
@@ -674,20 +740,46 @@ fun DownloadPageImplV2(
             }
         }
     }
+    if (confirmForceClearCanceled) AlertDialog(
+        onDismissRequest = { confirmForceClearCanceled = false },
+        title = { Text("대기열 데이터 강제 삭제") },
+        text = { Text("취소·오류 상태의 대기열 데이터를 메모리와 백업에서 강제로 삭제합니다. 기기에 저장된 파일은 삭제되지 않습니다.") },
+        confirmButton = { Button(onClick = {
+            onForceDelete?.invoke(emptyList(), true)
+            confirmForceClearCanceled = false; selectedIds.clear(); selecting = false
+        }) { Text("강제 삭제") } },
+        dismissButton = { TextButton(onClick = { confirmForceClearCanceled = false }) { Text(stringResource(R.string.cancel)) } },
+    )
     if (deletionTargets.isNotEmpty()) AlertDialog(
         onDismissRequest = { deletionTargets = emptyList() },
-        title = { Text(stringResource(R.string.loc_queue_delete_selected)) },
+        title = { Text("${stringResource(R.string.loc_queue_delete_selected)} (${deletionTargets.size}개)") },
         text = { Column {
+            Text("현재 '${activeFilter.label()}' 탭의 ${deletionTargets.size}개 항목이 대상입니다.")
+            Spacer(Modifier.height(4.dp))
             Text(stringResource(R.string.loc_queue_delete_hint))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(deleteFiles, onCheckedChange = { deleteFiles = it })
                 Text(stringResource(R.string.loc_delete_files_and_history))
             }
         } },
-        confirmButton = { Button(onClick = {
-            deletionTargets.forEach { onActionPost(it, if (deleteFiles) UiAction.DeleteFiles else UiAction.Delete) }
-            deletionTargets = emptyList(); selectedIds.clear(); selecting = false
-        }) { Text(stringResource(R.string.loc_queue_delete_selected)) } },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onForceDelete != null) {
+                    TextButton(onClick = {
+                        val targets = deletionTargets
+                        onForceDelete.invoke(targets, false)
+                        deletionTargets = emptyList(); selectedIds.clear(); selecting = false
+                    }) { Text("강제 삭제", color = MaterialTheme.colorScheme.error) }
+                }
+                Button(onClick = {
+                    val targets = deletionTargets
+                    val removeFiles = deleteFiles
+                    onDeleteBatch?.invoke(targets, removeFiles)
+                        ?: targets.forEach { onActionPost(it, if (removeFiles) UiAction.DeleteFiles else UiAction.Delete) }
+                    deletionTargets = emptyList(); selectedIds.clear(); selecting = false
+                }) { Text(stringResource(R.string.loc_queue_delete_selected)) }
+            }
+        },
         dismissButton = { TextButton(onClick = { deletionTargets = emptyList() }) { Text(stringResource(R.string.cancel)) } },
     )
     val task = selectedTask

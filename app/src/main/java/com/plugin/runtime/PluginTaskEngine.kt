@@ -6,6 +6,8 @@ import com.plugin.queue.PluginTaskBackup
 import com.plugin.compatibility.requireTaskState
 import com.plugin.compatibility.updateTaskState
 import com.plugin.compatibility.removeTaskState
+import com.plugin.compatibility.removeTaskStates
+import com.plugin.compatibility.forceRemoveTaskStates
 import com.plugin.compatibility.putBatch
 import com.plugin.compatibility.isDuplicateOf
 import com.plugin.compatibility.quality
@@ -106,18 +108,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
             }
             // 완료 작업을 버리던 이전 버전에서 빠진 이력만 최초 한 번 복구합니다.
             if (TemporarySession.root == null && com.plugin.PluginState.isEnabled(com.plugin.PluginId.QUEUE) && !"queue_history_imported".getBoolean()) {
-                val preferences = com.plugin.compatibility.createPluginPreferences()
-                val paths = taskStateMap.values.flatMap { (it.downloadState as? Completed)?.filePaths.orEmpty() }.toSet()
-                com.plugin.compatibility.PluginDatabaseUtil.getDownloadHistory().filterNot { it.videoPath in paths }.forEach { info ->
-                    val image = info.videoPath.substringAfterLast('.').lowercase() in setOf("jpg", "jpeg", "png", "webp", "avif")
-                    val type = if (image) TypeInfo.SocialMedia(InstagramMedia(info.id.toString(),
-                        info.videoUrl.substringBefore('#'), "", info.thumbnailUrl, true, info.videoTitle, info.videoAuthor)) else TypeInfo.URL
-                    val task = Task(info.videoUrl.substringBefore('#'), type, preferences, "history:${info.id}")
-                    taskStateMap[task] = Task.State(Completed(info.videoPath), null,
-                        Task.ViewState(url = task.url, title = info.videoTitle, uploader = info.videoAuthor,
-                            thumbnailUrl = info.thumbnailUrl, isImage = image, fileSizeApprox = (info.quality?.bytes ?: MediaLibrary.fileBytes(info.videoPath)).toDouble(),
-                            width = info.quality?.width ?: 0, height = info.quality?.height ?: 0))
-                }
+                restoreFromHistory()
                 "queue_history_imported".updateBoolean(true)
             }
             // 앱 시작에는 백업만 복원합니다. 실제 파일 확인은 화면에 표시되는 게시물에 한정합니다.
@@ -161,7 +152,9 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                     state.copy(downloadState = downloadState)
                 }
         // 백업 복구는 새 작업 추가가 아니므로 토스트를 반복 표시하지 않습니다.
-        Snapshot.withMutableSnapshot { taskStateMap.putAll(taskList) }
+        synchronized(taskStateMap) {
+            Snapshot.withMutableSnapshot { taskStateMap.putAll(taskList) }
+        }
     }
 
     /** 백업 저장 관점에서 Running 진행률·텍스트 변화만 제외하고 실질적 상태 동일성을 비교합니다. */
@@ -191,10 +184,12 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
 
     /** 경로와 대기열을 한 스냅샷에서 바꿔 이전 이력이 새 세션에 저장되지 않게 합니다. */
     fun switchSession(session: TemporarySession.Session?, tasks: Map<Task, Task.State>) {
-        Snapshot.withMutableSnapshot {
-            TemporarySession.publish(session)
-            taskStateMap.clear()
-            taskStateMap.putAll(tasks)
+        synchronized(taskStateMap) {
+            Snapshot.withMutableSnapshot {
+                TemporarySession.publish(session)
+                taskStateMap.clear()
+                taskStateMap.putAll(tasks)
+            }
         }
         completedNotifications.clear()
         TemporarySession.notifyChange()
@@ -219,7 +214,9 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
         completedNotifications.remove(QueueMedia.postKey(task))
         val added = !taskStateMap.containsKey(task)
         val effective = task.copy(preferences = com.plugin.PluginState.preferences(task.preferences.withStoredPluginOptions()))
-        Snapshot.withMutableSnapshot { taskStateMap += effective to state }
+        synchronized(taskStateMap) {
+            Snapshot.withMutableSnapshot { taskStateMap += effective to state }
+        }
         if (added) ToastUtil.makeToastSuspend(appContext.getString(R.string.task_added))
     }
 
@@ -245,6 +242,106 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
             return true
         }
         return false
+    }
+
+    /** 선택·전체 삭제 시 다수 작업과 게시물 키를 한 번의 스냅샷으로 일괄 제거합니다. */
+    override fun removeBatch(tasks: Collection<Task>, postKeys: Set<String>): Int {
+        val removed = taskStateMap.removeTaskStates(tasks, postKeys)
+        if (removed > 0) {
+            val remainingPosts = taskStateMap.keys.mapTo(HashSet()) { QueueMedia.postKey(it) }
+            postKeys.forEach { if (it !in remainingPosts) completedNotifications.remove(it) }
+            tasks.forEach { task ->
+                val post = QueueMedia.postKey(task)
+                if (post !in remainingPosts) completedNotifications.remove(post)
+            }
+        }
+        return removed
+    }
+
+    /** 조건·ID·게시물 키에 일치하는 대기열 항목을 강제 제거하고 백업 저장소에도 즉시 반영합니다. */
+    override fun forceRemove(
+        tasks: Collection<Task>,
+        postKeys: Set<String>,
+        predicate: ((Task, Task.State) -> Boolean)?,
+    ): Int {
+        val targetIds = tasks.mapTo(HashSet(tasks.size * 2)) { it.id }
+        val targetRefs = java.util.IdentityHashMap<Task, Boolean>(tasks.size * 2).apply {
+            tasks.forEach { put(it, true) }
+        }
+        val allPostKeys = HashSet<String>(postKeys).apply {
+            tasks.forEach { add(QueueMedia.postKey(it)) }
+        }
+        /** 강제 삭제 대상인지 참조·ID·게시물 키·사용자 조건으로 판별합니다. */
+        fun matches(task: Task, state: Task.State): Boolean =
+            targetRefs.containsKey(task) ||
+                task.id in targetIds ||
+                (allPostKeys.isNotEmpty() && QueueMedia.postKey(task) in allPostKeys) ||
+                (predicate?.invoke(task, state) == true)
+
+        // 실행 중인 작업이 남아 있으면 먼저 취소해 삭제 직후 콜백 재진입을 막습니다.
+        taskStateMap.toMap().forEach { (task, state) ->
+            if (matches(task, state)) runCatching { cancel(task) }
+        }
+        val removed = taskStateMap.forceRemoveTaskStates(::matches)
+        val remainingSnapshot = synchronized(taskStateMap) { taskStateMap.toMap() }
+        val remainingPosts = remainingSnapshot.keys.mapTo(HashSet()) { QueueMedia.postKey(it) }
+        allPostKeys.forEach { if (it !in remainingPosts) completedNotifications.remove(it) }
+        // 디바운스 수집기와 무관하게 백업 파일·MMKV에도 즉시 확정 저장합니다.
+        runCatching { PluginTaskBackup.save(remainingSnapshot, TemporarySession.root) }.onFailure { error ->
+            Log.e(TAG, "강제 삭제 후 백업 저장에 실패했습니다.", error)
+        }
+        return removed
+    }
+
+    /** 다운로드 이력 DB에서 대기열에 누락된 완료 항목을 한 번의 스냅샷으로 복구합니다. */
+    override suspend fun restoreFromHistory(): Int {
+        val preferences = com.plugin.compatibility.createPluginPreferences()
+        val existingPaths = synchronized(taskStateMap) {
+            taskStateMap.values.flatMapTo(HashSet()) { (it.downloadState as? Completed)?.filePaths.orEmpty() }
+        }
+        val history = com.plugin.compatibility.PluginDatabaseUtil.getDownloadHistory()
+        val added = LinkedHashMap<Task, Task.State>()
+        val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "avif")
+        history.forEach { info ->
+            if (info.videoPath in existingPaths) return@forEach
+            val image = info.videoPath.substringAfterLast('.').lowercase() in imageExtensions
+            val type = if (image) TypeInfo.SocialMedia(
+                InstagramMedia(
+                    info.id.toString(),
+                    info.videoUrl.substringBefore('#'),
+                    "",
+                    info.thumbnailUrl,
+                    true,
+                    info.videoTitle,
+                    info.videoAuthor,
+                )
+            ) else TypeInfo.URL
+            val task = Task(info.videoUrl.substringBefore('#'), type, preferences, "history:${info.id}")
+            val quality = info.quality
+            added[task] = Task.State(
+                Completed(info.videoPath),
+                null,
+                Task.ViewState(
+                    url = task.url,
+                    title = info.videoTitle,
+                    uploader = info.videoAuthor,
+                    thumbnailUrl = info.thumbnailUrl,
+                    isImage = image,
+                    fileSizeApprox = (quality?.bytes ?: MediaLibrary.fileBytes(info.videoPath)).toDouble(),
+                    width = quality?.width ?: 0,
+                    height = quality?.height ?: 0,
+                ),
+            )
+        }
+        if (added.isEmpty()) return 0
+        val snapshot = synchronized(taskStateMap) {
+            Snapshot.withMutableSnapshot { taskStateMap.putAll(added) }
+            taskStateMap.toMap()
+        }
+        runCatching { PluginTaskBackup.save(snapshot, TemporarySession.root) }.onFailure { error ->
+            Log.e(TAG, "이력 복구 후 백업 저장에 실패했습니다.", error)
+        }
+        return added.size
     }
 
     /** 실제로 취소된 작업에만 기존 취소 토스트를 표시합니다. */

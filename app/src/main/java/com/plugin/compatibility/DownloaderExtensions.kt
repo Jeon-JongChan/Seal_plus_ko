@@ -59,9 +59,11 @@ internal fun PluginTaskDownloader.putBatch(tasks: Map<Task, Task.State>) {
             return
         }
         val ids = pending.keys.map { it.id }.toSet()
-        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-            states.keys.filter { it.id in ids }.forEach { states.remove(it) }
-            states.putAll(pending)
+        synchronized(states) {
+            androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                states.keys.filter { it.id in ids }.forEach { states.remove(it) }
+                states.putAll(pending)
+            }
         }
         pending.keys.distinctBy { QueueMedia.postKey(it) }.forEach {
             ToastUtil.makeToastSuspend(App.context.getString(R.string.task_added))
