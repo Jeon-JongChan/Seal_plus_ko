@@ -11,12 +11,32 @@ import com.junkfood.seal.ui.page.downloadv2.configure.DownloadDialogViewModel.Sh
 import com.junkfood.seal.util.DownloadUtil
 import com.junkfood.seal.util.ToastUtil
 import com.plugin.compatibility.MediaRules
+import com.plugin.compatibility.InstagramMedia
+import com.plugin.compatibility.copyPluginOptions
 import com.plugin.compatibility.mediaSelection
 import com.plugin.compatibility.downloadAllMedia
 import com.junkfood.seal.ui.page.downloadv2.configure.InspectInstagramAction
 import com.junkfood.seal.ui.page.downloadv2.configure.DownloadInstagramAction
 import com.junkfood.seal.ui.page.downloadv2.configure.InstagramSelectionState
 import kotlinx.coroutines.*
+
+/** 단일·캐러셀 게시물에 이미지만 있는데 이전 동영상 필터가 남아 있으면 이미지 다운로드를 허용하도록 조정합니다. */
+internal fun resolveSocialMediaPreferences(
+    items: List<InstagramMedia>,
+    preferences: DownloadUtil.DownloadPreferences,
+    accountList: Boolean,
+): DownloadUtil.DownloadPreferences =
+    if (
+        !preferences.extractAudio &&
+        !accountList &&
+        preferences.mediaSelection == 1 &&
+        items.isNotEmpty() &&
+        items.all { it.image }
+    ) {
+        preferences.copyPluginOptions(mediaSelection = 0)
+    } else {
+        preferences
+    }
 
 /** 소셜 게시물 분석과 작업 생성을 담당하며 호스트의 상태·엔진은 콜백으로 사용합니다. */
 class SocialDownloadController(
@@ -40,22 +60,29 @@ class SocialDownloadController(
         if (accountList) ToastUtil.makeToastSuspend(App.context.getString(R.string.fetching_playlist_info))
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             runCatching {
-                action.urls.flatMap { InstagramUtil.fetch(it, preferences, key) }.distinctBy { it.id }.also { items ->
-                    // 선택 화면을 생략할 때 다운로드 종류 필터에 맞는 항목이 없으면 이유를 안내합니다.
-                    check(items.any { MediaRules.accepts(preferences.mediaSelection, it.image) &&
-                        (!preferences.extractAudio || !it.image) }) {
-                        App.context.getString(R.string.loc_instagram_no_media)
+                val items = action.urls.flatMap { InstagramUtil.fetch(it, preferences, key) }.distinctBy { it.id }
+                val effectivePreferences = resolveSocialMediaPreferences(items, preferences, accountList)
+                // 선택 화면을 생략할 때 다운로드 종류 필터에 맞는 항목이 없으면 필터 불일치 이유를 구체적으로 안내합니다.
+                check(items.any { MediaRules.accepts(effectivePreferences.mediaSelection, it.image) &&
+                    (!effectivePreferences.extractAudio || !it.image) }) {
+                    when {
+                        effectivePreferences.mediaSelection == 2 && items.any { !it.image } ->
+                            "선택한 다운로드 유형(이미지)에 맞는 항목이 없습니다. 이 게시물에는 영상만 포함되어 있습니다."
+                        effectivePreferences.mediaSelection == 1 && items.any { it.image } ->
+                            "선택한 다운로드 유형(영상)에 맞는 항목이 없습니다. 이 게시물에는 이미지만 포함되어 있습니다."
+                        else -> App.context.getString(R.string.loc_instagram_no_media)
                     }
                 }
-            }.onSuccess { items ->
+                items to effectivePreferences
+            }.onSuccess { (items, effectivePreferences) ->
                 withContext(Dispatchers.Main) {
                     if (MediaRules.requiresMediaSelection(action.urls,
-                        items, preferences.downloadAllMedia)) {
-                        onState(InstagramSelectionState(items, preferences, accountList))
+                        items, effectivePreferences.downloadAllMedia)) {
+                        onState(InstagramSelectionState(items, effectivePreferences, accountList))
                     } else {
                         // 조회 상태를 먼저 끝내야 닫기 과정에서 현재 조회 작업이 스스로 취소되지 않습니다.
                         onState(SheetState.Configure(action.urls))
-                        download(DownloadInstagramAction(items, preferences))
+                        download(DownloadInstagramAction(items, effectivePreferences))
                     }
                 }
             }.onFailure { error ->

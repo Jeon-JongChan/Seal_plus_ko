@@ -434,7 +434,10 @@ object InstagramUtil {
                 val item = child as? JsonObject ?: return@mapNotNull null
                 val id = item.text("pk").ifEmpty { item.text("id").substringBefore('_') }
                 if (!id.matches(Regex("[0-9]+"))) return@mapNotNull null
-                val videos = item.array("video_versions").mapNotNull { it as? JsonObject }
+                // 유효한 CDN 주소가 없는 빈 video_versions 항목이 이미지 게시물을 영상으로 오분류하지 않게 합니다.
+                val videos = item.array("video_versions").mapNotNull {
+                    (it as? JsonObject)?.takeIf { candidate -> safeMediaUrl(candidate.text("url")) }
+                }
                 val images =
                     item.obj("image_versions2").array("candidates").mapNotNull { it as? JsonObject }
                 val image = videos.isEmpty()
@@ -588,8 +591,8 @@ object InstagramUtil {
                             check(response.isSuccessful) { com.junkfood.seal.App.context.getString(R.string.loc_image_download_failed, response.code) }
                             val body = response.body ?: error(com.junkfood.seal.App.context.getString(R.string.loc_image_response_empty))
                             val extension =
-                                when (body.contentType()?.subtype) {
-                                    "jpeg" -> "jpg"
+                                when (body.contentType()?.subtype?.lowercase()) {
+                                    "jpeg", "jpg" -> "jpg"
                                     "png" -> "png"
                                     "webp" -> "webp"
                                     "avif" -> "avif"

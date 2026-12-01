@@ -294,7 +294,7 @@ fun LazyListScope.ActionButtons(
             }
             item(key = "ErrorReportButton") {
                 ErrorReportButton(modifier = Modifier.animateItem()) {
-                    onActionPost(task, UiAction.ShowErrorReport(downloadState.throwable))
+                    onActionPost(task, UiAction.ShowErrorReport(downloadState.throwable, downloadState.errorDetail))
                 }
             }
         }
@@ -310,12 +310,11 @@ fun LazyListScope.ActionButtons(
             }
         }
     }
-    if (downloadState is DownloadState.Restartable || downloadState is Completed) {
-        item(key = "DeleteButton") {
-            DeleteButton(modifier = Modifier.animateItem()) {
-                onActionPost(task, UiAction.Delete)
-                onDismissRequest()
-            }
+    // 진행·대기 중 멈춘 항목도 사용자가 바로 취소 후 제거할 수 있도록 삭제 버튼을 항상 제공합니다.
+    item(key = "DeleteButton") {
+        DeleteButton(modifier = Modifier.animateItem()) {
+            onActionPost(task, UiAction.Delete)
+            onDismissRequest()
         }
     }
     item(key = "CopyURLButton") {

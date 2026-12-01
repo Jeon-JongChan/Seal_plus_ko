@@ -86,7 +86,12 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
         scope.launch(Dispatchers.Default) {
             snapshotFlow
                 .conflate()
-                .onEach { doYourWork() }
+                .onEach {
+                    // 단일 작업의 예외가 스케줄러 수집 코루틴 전체를 중단시키지 않도록 보호합니다.
+                    runCatching { doYourWork() }.onFailure { error ->
+                        Log.e(TAG, "대기열 스케줄러 처리 중 오류가 발생했습니다.", error)
+                    }
+                }
                 .map { it.countRunning() }
                 .distinctUntilChanged()
                 .collect { if (it > 0) App.startService() else App.stopService() }
@@ -156,7 +161,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                     state.copy(downloadState = downloadState)
                 }
         // 백업 복구는 새 작업 추가가 아니므로 토스트를 반복 표시하지 않습니다.
-        taskStateMap.putAll(taskList)
+        Snapshot.withMutableSnapshot { taskStateMap.putAll(taskList) }
     }
 
     /** 백업 저장 관점에서 Running 진행률·텍스트 변화만 제외하고 실질적 상태 동일성을 비교합니다. */
@@ -214,7 +219,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
         completedNotifications.remove(QueueMedia.postKey(task))
         val added = !taskStateMap.containsKey(task)
         val effective = task.copy(preferences = com.plugin.PluginState.preferences(task.preferences.withStoredPluginOptions()))
-        taskStateMap += effective to state
+        Snapshot.withMutableSnapshot { taskStateMap += effective to state }
         if (added) ToastUtil.makeToastSuspend(appContext.getString(R.string.task_added))
     }
 
@@ -311,9 +316,18 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                 original.doYourWork(nextKey)
                 return
             }
-            when (taskStateMap[nextKey]?.downloadState) {
+            val nextState = taskStateMap[nextKey]
+            when (nextState?.downloadState) {
                 Idle -> nextKey.prepare()
-                ReadyWithInfo -> nextKey.download()
+                ReadyWithInfo -> {
+                    // 정보가 비어 있는 복구 작업이 ReadyWithInfo로 진입하면 정보 조회부터 다시 실행합니다.
+                    if (nextState.videoInfo == null && nextKey.type !is TypeInfo.CustomCommand) {
+                        nextKey.downloadState = Idle
+                        nextKey.prepare()
+                    } else {
+                        nextKey.download()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -366,7 +380,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                         ) {
                             return@onFailure
                         }
-                        task.downloadState = Error(throwable = throwable, action = FetchInfo)
+                        task.downloadState = Error(throwable = throwable, action = FetchInfo, errorDetail = throwable.stackTraceToString())
                         NotificationUtil.notifyError(
                             title = viewState.title,
                             textId = R.string.fetch_info_error_msg,
@@ -476,7 +490,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                         ) {
                             return@onFailure
                         }
-                        downloadState = Error(throwable = throwable, action = Download)
+                        downloadState = Error(throwable = throwable, action = Download, errorDetail = throwable.stackTraceToString())
                         ToastUtil.makeToastSuspend(appContext.getString(R.string.download_error_msg))
                         NotificationUtil.notifyError(
                             title = viewState.title,
@@ -523,17 +537,21 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
     /** Task.restartImpl의 원본 처리 흐름을 제공합니다. */
     private fun Task.restartImpl() {
         completedNotifications.remove(QueueMedia.postKey(this))
-        when (val preState = taskStateMap[this]?.downloadState ?: return) {
+        val current = taskStateMap[this] ?: return
+        when (val preState = current.downloadState) {
             is DownloadState.Restartable -> {
                 downloadState =
                     when (preState.action) {
-                        Download -> if (type is TypeInfo.SocialMedia) Idle else ReadyWithInfo
+                        // 정보가 없거나 만료 가능한 소셜 링크는 재시작 시 정보 조회부터 다시 실행합니다.
+                        Download -> if (
+                            type is TypeInfo.SocialMedia ||
+                            (current.videoInfo == null && type !is TypeInfo.CustomCommand) ||
+                            com.plugin.compatibility.MediaRules.usesSocialMediaApi(url, preferences.extractAudio)
+                        ) Idle else ReadyWithInfo
                         FetchInfo -> Idle
                     }
             }
-            else -> {
-                throw IllegalStateException()
-            }
+            else -> return
         }
     }
 
@@ -569,7 +587,7 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                         if (throwable is YoutubeDL.CanceledException) {
                             return@onFailure
                         }
-                        downloadState = Error(throwable = throwable, action = Download)
+                        downloadState = Error(throwable = throwable, action = Download, errorDetail = throwable.stackTraceToString())
                         ToastUtil.makeToastSuspend(appContext.getString(R.string.download_error_msg))
                         NotificationUtil.notifyError(
                             title = viewState.title,

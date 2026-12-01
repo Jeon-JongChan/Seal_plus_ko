@@ -28,7 +28,7 @@ object PluginTaskAdapter {
             Task.DownloadState.ReadyWithInfo -> PluginTask.DownloadState.ReadyWithInfo
             is Task.DownloadState.Running -> PluginTask.DownloadState.Running(value.job, value.taskId, value.progress, value.progressText)
             is Task.DownloadState.Canceled -> PluginTask.DownloadState.Canceled(value.action.toPlugin(), value.progress)
-            is Task.DownloadState.Error -> PluginTask.DownloadState.Error(value.throwable, value.action.toPlugin())
+            is Task.DownloadState.Error -> PluginTask.DownloadState.Error(value.throwable, value.action.toPlugin(), com.plugin.compatibility.errorReportBody(value.throwable))
             is Task.DownloadState.Completed -> PluginTask.DownloadState.Completed(value.filePath)
         },
         videoInfo = state.videoInfo,
@@ -65,7 +65,12 @@ object PluginTaskAdapter {
             PluginTask.DownloadState.ReadyWithInfo -> Task.DownloadState.ReadyWithInfo
             is PluginTask.DownloadState.Running -> Task.DownloadState.Running(value.job, value.taskId, value.progress, value.progressText)
             is PluginTask.DownloadState.Canceled -> Task.DownloadState.Canceled(value.action.toSeal(), value.progress)
-            is PluginTask.DownloadState.Error -> Task.DownloadState.Error(value.throwable, value.action.toSeal())
+            is PluginTask.DownloadState.Error -> Task.DownloadState.Error(
+                if (value.errorDetail.isNotBlank() && com.plugin.compatibility.isBackupDeserializationThrowable(value.throwable))
+                    com.plugin.compatibility.RestoredErrorThrowable(value.errorDetail)
+                else value.throwable,
+                value.action.toSeal(),
+            )
             is PluginTask.DownloadState.Completed -> Task.DownloadState.Completed(value.filePath)
         },
         videoInfo = state.videoInfo,

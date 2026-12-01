@@ -476,8 +476,9 @@ private fun ConfigurePage(
                 onActionPost(
                     Action.DownloadWithPreset(
                         urlList = listOf(url),
+                        // 기본 설정 창에는 별도 이미지 유형이 없으므로 영상 유형 선택 시에도 소셜 이미지 필터를 차단하지 않습니다.
                         preferences = preferences.copyPreservingPluginOptions { copy(extractAudio = selectedType == Audio) }
-                            .copyPluginOptions(mediaSelection = if (selectedType == Video) 1 else 0),
+                            .copyPluginOptions(mediaSelection = 0),
                     )
                 )
             },

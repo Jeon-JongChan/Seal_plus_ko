@@ -53,6 +53,10 @@ object QueueMedia {
         return states.keys.filter { key(it) == post }
     }
 
+    /** 카드 삭제 시 같은 게시물의 모든 구성원을 반환하며, 스냅샷에서 빠진 경우에도 대상 작업을 보존합니다. */
+    fun deletionTargets(task: Task, states: Map<Task, Task.State>): List<Task> =
+        members(task, states).ifEmpty { listOf(task) }
+
     /** 페이지별 마지막 시도를 한 번의 순회로 고르며 동일 시각이면 기존 순서를 유지합니다. */
     private fun latest(entries: List<Map.Entry<Task, Task.State>>): List<Map.Entry<Task, Task.State>> {
         val pages = LinkedHashMap<String, Map.Entry<Task, Task.State>>()

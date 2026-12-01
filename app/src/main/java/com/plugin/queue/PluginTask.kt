@@ -129,6 +129,8 @@ data class PluginTask(
         data class Error(
             @Transient val throwable: Throwable = Throwable(),
             override val action: RestartableAction,
+            // 앱 재시작 후에도 백업에서 원래 오류 내용을 복원해 역직렬화 스택이 노출되지 않게 합니다.
+            val errorDetail: String = "",
         ) : DownloadState, Restartable
 
         /** 다운로드가 끝난 출력 파일 목록입니다. */

@@ -210,24 +210,25 @@ fun EnhancedDownloadPageV2(
             UiAction.Cancel -> QueueMedia.members(task, queue.getTaskStateMap().toMap()).forEach { queue.cancel(it) }
             UiAction.Delete, UiAction.DeleteFiles -> {
                 val snapshot = queue.getTaskStateMap().toMap()
-                val deleted = (snapshot[task]?.downloadState as? Completed)?.missing == true
+                // 삭제된 과거 완료 시도와 오류 시도가 같은 게시물로 묶여 있어도 카드 구성원 전체를 제거합니다.
+                val targets = QueueMedia.deletionTargets(task, snapshot)
                 scope.launch(Dispatchers.IO) {
-                    QueueMedia.members(task, snapshot).forEach { member ->
+                    targets.forEach { member ->
                         val completed = snapshot[member]?.downloadState as? Completed
-                        if (!deleted || completed?.missing == true) {
-                            queue.cancel(member)
-                            if (action == UiAction.DeleteFiles && completed != null && !completed.missing) {
-                                val results = completed.filePaths.map { path ->
-                                    com.plugin.compatibility.CompatibilityFiles.deleteFile(path).onSuccess { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true) }
-                                }
-                                if (results.any { it.isFailure }) {
-                                    context.makeToast(R.string.loc_file_delete_failed)
-                                    return@forEach
-                                }
+                        runCatching { queue.cancel(member) }
+                        if (action == UiAction.DeleteFiles && completed != null && !completed.missing) {
+                            val results = completed.filePaths.map { path ->
+                                com.plugin.compatibility.CompatibilityFiles.deleteFile(path).onSuccess { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true) }
                             }
-                            if (completed?.missing == true) completed.filePaths.forEach { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(it, removedFromStorage = true) }
-                            queue.remove(member)
+                            if (results.any { it.isFailure }) {
+                                context.makeToast(R.string.loc_file_delete_failed)
+                                return@forEach
+                            }
                         }
+                        if (completed?.missing == true) completed.filePaths.forEach { path ->
+                            runCatching { com.plugin.compatibility.PluginDatabaseUtil.deleteInfoByPath(path, removedFromStorage = true) }
+                        }
+                        queue.remove(member)
                     }
                 }
             }
@@ -235,7 +236,7 @@ fun EnhancedDownloadPageV2(
                 queue.getTaskStateMap()[it]?.downloadState is Task.DownloadState.Restartable
             }.forEach { queue.restart(it) }
             is UiAction.ShowErrorReport -> {
-                errorReport = downloadErrorReport(action.throwable, task.url)
+                errorReport = downloadErrorReport(action.throwable, task.url, action.detail)
             }
             UiAction.CopyVideoURL -> {
                 clipboardManager.setText(AnnotatedString(task.url))
@@ -691,28 +692,29 @@ fun DownloadPageImplV2(
     )
     val task = selectedTask
     if (task != null) {
-        val (downloadState, _, viewState) = filteredMap[task] ?: return
-        SealModalBottomSheet(
-            sheetState = sheetState,
-            contentPadding = PaddingValues(),
-            onDismissRequest = {
-                scope.launch { sheetState.hide() }.invokeOnCompletion { selectedTask = null }
-            },
-        ) {
-            SheetContent(
-                task = task,
-                downloadState = downloadState,
-                viewState = viewState,
+        filteredMap[task]?.let { (downloadState, _, viewState) ->
+            SealModalBottomSheet(
+                sheetState = sheetState,
+                contentPadding = PaddingValues(),
                 onDismissRequest = {
                     scope.launch { sheetState.hide() }.invokeOnCompletion { selectedTask = null }
                 },
-                onActionPost = { target, action ->
-                    // 단일 게시글 삭제도 다중 선택과 같은 파일 삭제 확인창을 사용합니다.
-                    if (action == UiAction.Delete) {
-                        deleteFiles = false; deletionTargets = listOf(target)
-                    } else onActionPost(target, action)
-                },
-            )
+            ) {
+                SheetContent(
+                    task = task,
+                    downloadState = downloadState,
+                    viewState = viewState,
+                    onDismissRequest = {
+                        scope.launch { sheetState.hide() }.invokeOnCompletion { selectedTask = null }
+                    },
+                    onActionPost = { target, action ->
+                        // 단일 게시글 삭제도 다중 선택과 같은 파일 삭제 확인창을 사용합니다.
+                        if (action == UiAction.Delete) {
+                            deleteFiles = false; deletionTargets = listOf(target)
+                        } else onActionPost(target, action)
+                    },
+                )
+            }
         }
     }
 }

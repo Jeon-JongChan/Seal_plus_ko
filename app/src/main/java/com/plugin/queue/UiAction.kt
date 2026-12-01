@@ -30,7 +30,7 @@ sealed interface UiAction {
     data object Resume : UiAction
 
     /** 실패 보고서를 조회하고 복사할 팝업을 엽니다. */
-    data class ShowErrorReport(val throwable: Throwable) : UiAction
+    data class ShowErrorReport(val throwable: Throwable, val detail: String = "") : UiAction
 
     /** 배경화면 설정 대화상자를 엽니다. */
     data class OpenWallpaper(val url: String = "", val filePath: String? = null) : UiAction

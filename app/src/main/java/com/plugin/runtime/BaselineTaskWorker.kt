@@ -89,9 +89,17 @@ internal class BaselineTaskWorker(
     internal fun doYourWork(task: Task) {
         if (taskStateMap.countRunning() >= MAX_CONCURRENCY) return
         // 스케줄러가 선택한 기본 작업만 처리해 상태 갱신 중 다른 플러그인 작업을 가져오지 않습니다.
-        when (taskStateMap[task]?.downloadState) {
+        val current = taskStateMap[task]
+        when (current?.downloadState) {
             Idle -> task.prepare()
-            ReadyWithInfo -> task.download()
+            ReadyWithInfo -> {
+                if (current.videoInfo == null && task.type !is TypeInfo.CustomCommand) {
+                    task.downloadState = Idle
+                    task.prepare()
+                } else {
+                    task.download()
+                }
+            }
             else -> Unit
         }
     }
@@ -131,7 +139,7 @@ internal class BaselineTaskWorker(
                         if (throwable is YoutubeDL.CanceledException || throwable is kotlinx.coroutines.CancellationException) {
                             return@onFailure
                         }
-                        task.downloadState = Error(throwable = throwable, action = FetchInfo)
+                        task.downloadState = Error(throwable = throwable, action = FetchInfo, errorDetail = throwable.stackTraceToString())
                         NotificationUtil.notifyError(
                             title = viewState.title,
                             textId = R.string.download_error_msg,
@@ -208,7 +216,7 @@ internal class BaselineTaskWorker(
                         if (throwable is YoutubeDL.CanceledException || throwable is kotlinx.coroutines.CancellationException) {
                             return@onFailure
                         }
-                        downloadState = Error(throwable = throwable, action = Download)
+                        downloadState = Error(throwable = throwable, action = Download, errorDetail = throwable.stackTraceToString())
                         NotificationUtil.notifyError(
                             title = viewState.title,
                             textId = R.string.fetch_info_error_msg,
@@ -248,17 +256,16 @@ internal class BaselineTaskWorker(
 
     /** restartImpl의 전용 대기열 처리 또는 화면 동작을 제공합니다. */
     private fun Task.restartImpl() {
-        when (val preState = taskStateMap[this]?.downloadState ?: return) {
+        val current = taskStateMap[this] ?: return
+        when (val preState = current.downloadState) {
             is DownloadState.Restartable -> {
                 downloadState =
                     when (preState.action) {
-                        Download -> ReadyWithInfo
+                        Download -> if (current.videoInfo == null && type !is TypeInfo.CustomCommand) Idle else ReadyWithInfo
                         FetchInfo -> Idle
                     }
             }
-            else -> {
-                throw IllegalStateException()
-            }
+            else -> return
         }
     }
 
@@ -296,7 +303,7 @@ internal class BaselineTaskWorker(
                         if (throwable is YoutubeDL.CanceledException || throwable is kotlinx.coroutines.CancellationException) {
                             return@onFailure
                         }
-                        downloadState = Error(throwable = throwable, action = Download)
+                        downloadState = Error(throwable = throwable, action = Download, errorDetail = throwable.stackTraceToString())
                         NotificationUtil.notifyError(
                             title = viewState.title,
                             textId = R.string.fetch_info_error_msg,
