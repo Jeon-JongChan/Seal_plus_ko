@@ -9,8 +9,8 @@ import onnx
 from onnx import helper, numpy_helper, shape_inference
 from onnxsim import simplify
 
-ROOT = Path(__file__).resolve().parent.parent
-CACHE = ROOT / ".build/cache/person-converted"
+ROOT = Path(__file__).resolve().parents[2]
+CACHE = ROOT / ".tools/.build/cache/person-converted"
 
 
 def prepare_detector():
@@ -50,7 +50,7 @@ def main():
     if parser.parse_args().detector:
         prepare_detector()
         return
-    source = ROOT / ".build/cache/person-calibration/sface-fp32.onnx"
+    source = ROOT / ".tools/.build/cache/person-calibration/sface-fp32.onnx"
     assert hashlib.sha256(source.read_bytes()).hexdigest() == "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
     model = onnx.load(source)
     names = {value.name for value in model.graph.initializer}

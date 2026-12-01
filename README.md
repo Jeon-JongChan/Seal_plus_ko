@@ -109,18 +109,18 @@ Windows PowerShell에서 프로젝트 루트를 기준으로 실행합니다. �
 Run the following from the project root in Windows PowerShell. Initial setup requires network access and acceptance of the Android SDK licenses.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .build/Setup-Portable.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File .build/Build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Setup-Portable.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1
 ```
 
 기본 명령은 Generic Debug APK를 생성합니다. 릴리스 APK가 필요하면 다음 작업을 지정합니다.<br>
 The default command builds a Generic Debug APK. Specify the following task to build a release APK.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .build/Build.ps1 :app:assembleGenericRelease
+powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1 :app:assembleGenericRelease
 ```
 
-서명 설정, 네이티브 RIFE 준비, 오프라인 빌드와 출력 경로는 [빌드 도구 안내](.build/README.md)와 [빌드 및 배포 안내서](.docs/빌드%20및%20배포%20안내서.md)를 참고하세요.<br>
+서명 설정, 네이티브 RIFE 준비, 오프라인 빌드와 출력 경로는 [빌드 도구 안내](.tools/.build/README.md)와 [빌드 및 배포 안내서](.docs/빌드%20및%20배포%20안내서.md)를 참고하세요.<br>
 For signing configuration, native RIFE setup, offline builds, and output paths, see the [build tooling guide](.build/README.md) and [build and release guide](.docs/빌드%20및%20배포%20안내서.md).
 
 <a id="contributing"></a>

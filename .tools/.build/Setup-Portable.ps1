@@ -23,11 +23,11 @@ try {
 $launcher = @'
 <#
 .SYNOPSIS
-포터블 에뮬레이터와 프로젝트 앱을 실행합니다. .build/Setup-Portable.ps1에서 생성합니다.
+포터블 에뮬레이터와 프로젝트 앱을 실행합니다. .tools/.build/Setup-Portable.ps1에서 생성합니다.
 #>
 param([string]$Gpu, [string]$DnsServer, [int]$TimeoutSeconds)
-& "$PSScriptRoot/.build/Start-App.ps1" @PSBoundParameters
+& "$PSScriptRoot/.tools/.build/Start-App.ps1" @PSBoundParameters
 '@
 [IO.File]::WriteAllText((Join-Path $ProjectRoot 'Start-App.ps1'), $launcher, [Text.UTF8Encoding]::new($true))
-Write-Output '환경 구성 완료. APK 빌드: powershell -NoProfile -ExecutionPolicy Bypass -File .build/Build.ps1'
+Write-Output '환경 구성 완료. APK 빌드: powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1'
 Write-Output '에뮬레이터·앱 실행: powershell -NoProfile -ExecutionPolicy Bypass -File Start-App.ps1'

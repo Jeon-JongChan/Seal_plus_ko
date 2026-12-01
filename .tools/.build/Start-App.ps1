@@ -10,7 +10,7 @@ param(
     [ValidateRange(1, 1800)][int]$TimeoutSeconds = 180
 )
 . "$PSScriptRoot/Environment.ps1"
-if (-not $PortableProject.ApplicationId) { throw '.build/Project.psd1의 ApplicationId에 새 앱 패키지명을 지정하세요.' }
+if (-not $PortableProject.ApplicationId) { throw '.tools/.build/Project.psd1의 ApplicationId에 새 앱 패키지명을 지정하세요.' }
 $device = "emulator-$($PortableProject.EmulatorPort)"
 & "$PSScriptRoot/Emulator.ps1" -ShowWindow -Gpu $Gpu -DnsServer $DnsServer
 $adb = "$env:ANDROID_HOME/platform-tools/adb.exe"

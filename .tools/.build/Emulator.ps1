@@ -10,7 +10,7 @@ $image = "system-images;android-$($PortableProject.ApiLevel);google_apis;x86_64"
 $avdName = $PortableProject.AvdName
 $device = "emulator-$($PortableProject.EmulatorPort)"
 if (-not (Test-Path -LiteralPath $emulator) -or -not (Test-Path "$env:ANDROID_HOME/system-images/android-$($PortableProject.ApiLevel)/google_apis/x86_64/system.img")) {
-    throw '.build/Setup.ps1 -Emulator를 먼저 실행하세요.'
+    throw '.tools/.build/Setup.ps1 -Emulator를 먼저 실행하세요.'
 }
 $ErrorActionPreference = 'Continue'
 & $emulator -accel-check 2>&1 | Tee-Object -FilePath "$LogRoot/acceleration.log" | Select-Object -Last 15

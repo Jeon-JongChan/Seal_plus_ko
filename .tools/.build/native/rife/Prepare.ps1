@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . "$PSScriptRoot/../../Environment.ps1"
-$cache = "$ProjectRoot/.build/cache/rife"
+$cache = "$BuildRoot/cache/rife"
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 $commit = 'a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7'
 $upstream = Join-Path $cache 'upstream'

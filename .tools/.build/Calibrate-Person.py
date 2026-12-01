@@ -11,8 +11,8 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-ROOT = Path(__file__).resolve().parent.parent
-CACHE = ROOT / ".build/cache/person-calibration"
+ROOT = Path(__file__).resolve().parents[2]
+CACHE = ROOT / ".tools/.build/cache/person-calibration"
 ASSETS = ROOT / "app/src/main/assets"
 FILES = {
     "lfw-funneled.tgz": ("5976015", "b47c8422c8cded889dc5a13418c4bc2abbda121092b3533a83306f90d900100a"),

@@ -5,7 +5,8 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $BuildRoot = $PSScriptRoot
-$ProjectRoot = Split-Path -Parent $BuildRoot
+# .tools/.build 기준 두 단계 상위가 프로젝트 루트입니다.
+$ProjectRoot = Split-Path -Parent (Split-Path -Parent $BuildRoot)
 # 프로젝트 설정은 한 파일에서 읽고 생성 자료는 공용 로컬 폴더에 둡니다.
 $PortableProject = Import-PowerShellDataFile -LiteralPath (Join-Path $BuildRoot 'Project.psd1')
 $LogRoot = Join-Path $BuildRoot $PortableProject.LogDirectory

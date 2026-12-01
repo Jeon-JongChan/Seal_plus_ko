@@ -6,4 +6,4 @@
 SDK 라이선스에 동의하고 설치하며 시스템 환경 변수는 변경하지 않습니다.
 #>
 param([switch]$Emulator)
-& "$PSScriptRoot/.build/Setup-Portable.ps1" @PSBoundParameters
+& "$PSScriptRoot/.tools/.build/Setup-Portable.ps1" @PSBoundParameters
