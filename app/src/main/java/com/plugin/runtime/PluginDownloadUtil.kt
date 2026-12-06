@@ -254,14 +254,43 @@ object PluginDownloadUtil {
 
     /** 전체 쿠키는 매번 WebView에서, 명시적 프로필은 매번 해당 DB 레코드에서 최신 값을 읽습니다. */
     fun cookieContent(profileId: Int = -1, fresh: Boolean = false): String {
-        // 재시도·게시물 다중 페이지는 짧은 시간에 같은 쿠키를 반복 요청하므로 5초 캐시로 WebView flush·DB 스캔을 줄입니다.
+        // 재시도·게시물 다중 페이지는 같은 쿠키를 반복 요청하므로 60초 캐시로 WebView flush·DB 스캔을 줄입니다.
         val now = android.os.SystemClock.elapsedRealtime()
         if (!fresh) cookieCache[profileId]?.let { (at, cached) -> if (now - at < COOKIE_CACHE_MS) return cached }
         return readCookieContent(profileId).also { cookieCache[profileId] = now to it }
     }
 
     private val cookieCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, String>>()
-    private const val COOKIE_CACHE_MS = 5_000L
+    private const val COOKIE_CACHE_MS = 60_000L
+
+    /** 단일 호스트 HTTP 요청에 필요한 쿠키만 빠르게 조회하며 전체 WebView SQLite 풀스캔을 피합니다. */
+    fun cookieHeaderForUrl(url: okhttp3.HttpUrl, profileId: Int = -1): Map<String, String> {
+        if (profileId < 0) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            cookieCache[-1]?.let { (at, cached) ->
+                if (now - at < COOKIE_CACHE_MS) return CookieRules.header(cached, url)
+            }
+            val direct = runCatching {
+                CookieRules.parseHeader(CookieManager.getInstance().getCookie(url.toString()))
+            }.getOrDefault(emptyMap())
+            if (direct.isNotEmpty()) return direct
+            val baseHost = url.host.removePrefix("www.")
+            val filtered = getCookieListFromDatabase(baseHost).getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?.toCookiesFileContent()
+            if (filtered != null) return CookieRules.header(filtered, url)
+        }
+        return CookieRules.header(cookieContent(profileId), url)
+    }
+
+    /** 오류 재시도에서 전체 쿠키 파일을 디스크에 다시 쓰지 않고 사용 가능한 쿠키 존재 여부만 빠르게 확인합니다. */
+    fun verifyCookiesAvailable(profileId: Int = -1) {
+        if (profileId < 0) {
+            check(CookieManager.getInstance().hasCookies()) { context.getString(R.string.loc_cookie_login_hint) }
+            return
+        }
+        check(cookieContent(profileId, fresh = false).isNotBlank()) { context.getString(R.string.loc_cookie_login_hint) }
+    }
 
     /** 캐시 없이 쿠키를 WebView·DB에서 직접 읽어 정규화합니다. */
     private fun readCookieContent(profileId: Int): String {
@@ -270,7 +299,8 @@ object PluginDownloadUtil {
                 ?: error(context.getString(R.string.loc_cookie_login_hint))
             val host = java.net.URI(profile.url).host ?: error(context.getString(R.string.loc_cookie_login_hint))
             profile.content.ifBlank {
-                getCookieListFromDatabase().getOrThrow().filter {
+                val baseHost = host.removePrefix("www.")
+                getCookieListFromDatabase(baseHost).getOrThrow().filter {
                     val domain = it.domain.removePrefix(".")
                     host.equals(domain, ignoreCase = true) || host.lowercase().endsWith(".${domain.lowercase()}")
                 }.toCookiesFileContent()
@@ -317,8 +347,8 @@ object PluginDownloadUtil {
         this.addOption("--download-archive", context.getArchiveFile().absolutePath)
 
     @CheckResult
-    /** getCookieListFromDatabase의 분리된 다운로드 처리를 수행합니다. */
-    fun getCookieListFromDatabase(): Result<List<Cookie>> = runCatching {
+    /** getCookieListFromDatabase의 분리된 다운로드 처리를 수행하며 호스트 필터 지정 시 해당 도메인 행만 읽습니다. */
+    fun getCookieListFromDatabase(hostFilter: String? = null): Result<List<Cookie>> = runCatching {
         CookieManager.getInstance().run {
             if (!hasCookies()) throw Exception("There is no cookies in the database!")
             flush()
@@ -341,7 +371,12 @@ object PluginDownloadUtil {
                 val cookieList = mutableListOf<Cookie>()
                 // 암호화된 값은 호스트·경로별로 한 번만 WebView에서 조회합니다.
                 val headerCache = HashMap<String, List<String>>()
-                query("cookies", projection, null, null, null, null, null).run {
+                val normalizedHost = hostFilter?.trim()?.lowercase()?.removePrefix(".")?.takeIf { it.isNotEmpty() }
+                val selection = if (normalizedHost == null) null else
+                    "${CookieScheme.HOST} = ? OR ${CookieScheme.HOST} = ? OR ${CookieScheme.HOST} LIKE ?"
+                val selectionArgs = if (normalizedHost == null) null else
+                    arrayOf(normalizedHost, ".$normalizedHost", "%.$normalizedHost")
+                query("cookies", projection, selection, selectionArgs, null, null, null).run {
                     while (moveToNext()) {
                         val expiry = getLong(getColumnIndexOrThrow(CookieScheme.EXPIRY))
                         val name = getString(getColumnIndexOrThrow(CookieScheme.NAME))

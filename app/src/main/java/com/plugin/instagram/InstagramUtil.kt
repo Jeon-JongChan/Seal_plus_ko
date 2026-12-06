@@ -127,8 +127,19 @@ object InstagramUtil {
     /** 쿠키 파일에서 만료되지 않은 인스타그램 쿠키만 읽습니다. */
     internal fun cookies(preferences: DownloadUtil.DownloadPreferences, host: String = "www.instagram.com", path: String = "/"): Map<String, String> {
         if (!preferences.cookies) return emptyMap()
-        return com.plugin.compatibility.CookieRules.header(com.plugin.runtime.PluginDownloadUtil.cookieContent(preferences.cookieProfileId),
-            ("https://$host$path").toHttpUrl())
+        return com.plugin.runtime.PluginDownloadUtil.cookieHeaderForUrl(
+            ("https://$host$path").toHttpUrl(),
+            preferences.cookieProfileId,
+        )
+    }
+
+    /** 계정 목록 연속 조회에서만 요청 간 6초 간격을 유지해 단일 게시물 재시도 지연을 없앱니다. */
+    private suspend fun throttleListRequest() {
+        requestGate.withLock {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - lastRequestAt
+            if (lastRequestAt != 0L && elapsed < 6000L) delay(6000L - elapsed)
+            lastRequestAt = android.os.SystemClock.elapsedRealtime()
+        }
     }
 
     /** 리다이렉트·권한·속도 제한 오류를 숨기지 않고 고정된 인스타그램 호스트만 조회합니다. */
@@ -184,11 +195,6 @@ object InstagramUtil {
                     (cookie["csrftoken"] ?: csrfToken)?.let { header("X-CSRFToken", it) }
                 }
                 .build()
-        requestGate.withLock {
-            val elapsed = android.os.SystemClock.elapsedRealtime() - lastRequestAt
-            if (lastRequestAt != 0L && elapsed < 6000L) delay(6000L - elapsed)
-            lastRequestAt = android.os.SystemClock.elapsedRealtime()
-        }
         val call = httpClient.newCall(request)
         calls[taskId] = call
         try {
@@ -328,8 +334,9 @@ object InstagramUtil {
         val result = mutableListOf<InstagramMedia>()
         var firstError: Throwable? = null
         var inspected = 0
-        for (url in urls) {
+        urls.forEachIndexed { index, url ->
             currentCoroutineContext().ensureActive()
+            if (index > 0) throttleListRequest()
             // 기존 단일 게시물 함수가 사용자의 쿠키 사용·미사용 선택에 맞는 조회 경로를 결정합니다.
             runCatching { fetch(url, preferences, taskId) }
                 .onSuccess { media -> result += media.map { it.copy(reel = it.reel || "/reel/" in url) }; inspected++ }

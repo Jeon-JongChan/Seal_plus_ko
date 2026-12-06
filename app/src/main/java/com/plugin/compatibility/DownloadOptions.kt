@@ -357,8 +357,13 @@ fun CookieOptions(preferences: DownloadUtil.DownloadPreferences, persistDefaults
                 scope.launch {
                     runCatching {
                         if (enabled) withContext(Dispatchers.IO) {
-                            val file = com.plugin.runtime.PluginDownloadUtil.prepareCookies(profileId)
-                            check(file.isFile) { com.junkfood.seal.App.context.getString(R.string.loc_cookie_login_hint) }
+                            if (persistDefaults) {
+                                val file = com.plugin.runtime.PluginDownloadUtil.prepareCookies(profileId)
+                                check(file.isFile) { com.junkfood.seal.App.context.getString(R.string.loc_cookie_login_hint) }
+                            } else {
+                                // 다시시도 화면에서는 디스크 파일 재기록·전체 DB 풀스캔 없이 쿠키 존재 여부만 빠르게 확인합니다.
+                                com.plugin.runtime.PluginDownloadUtil.verifyCookiesAvailable(profileId)
+                            }
                         }
                         // 다시시도의 쿠키는 해당 요청에만 붙이고 새 다운로드창의 기본 설정을 바꾸지 않습니다.
                         if (persistDefaults) {

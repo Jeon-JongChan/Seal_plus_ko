@@ -90,7 +90,7 @@ object SocialProfilePictures {
                     removeHeader("Upgrade-Insecure-Requests")
                 }
                 if (preferences.cookies && url.toHttpUrl().host in setOf("instagram.com", "www.instagram.com")) {
-                    val session = CookieRules.header(com.plugin.runtime.PluginDownloadUtil.cookieContent(preferences.cookieProfileId), url.toHttpUrl())
+                    val session = com.plugin.runtime.PluginDownloadUtil.cookieHeaderForUrl(url.toHttpUrl(), preferences.cookieProfileId)
                     if (session.isNotEmpty()) header("Cookie", session.entries.joinToString("; ") { "${it.key}=${it.value}" })
                 }
             }

@@ -7,6 +7,8 @@ import okhttp3.HttpUrl
 object CookieRules {
     private const val WINDOWS_EPOCH_SECONDS = 11_644_473_600L
     private const val MAX_UNIX_SECONDS = 253_402_300_799L
+    // 쿠키 행마다 정규식을 다시 컴파일하지 않도록 상수로 재사용합니다.
+    private val COOKIE_NAME_REGEX = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
     /** WebView의 1601년 기준 마이크로초를 Netscape의 Unix 초로 변환합니다. */
     fun webViewExpiry(value: Long): Long = if (value == 0L) 0 else value / 1_000_000 - WINDOWS_EPOCH_SECONDS
@@ -19,7 +21,7 @@ object CookieRules {
             if (raw.startsWith('#') && !raw.startsWith("#HttpOnly_")) return@forEach
             val fields = raw.removePrefix("#HttpOnly_").split('\t', limit = 7)
             if (fields.size != 7 || fields[1] !in setOf("TRUE", "FALSE") || fields[3] !in setOf("TRUE", "FALSE")) return@forEach
-            if (fields.any { it.any(Char::isISOControl) } || fields[5].isBlank() || !fields[5].matches(Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")) || fields[6].any { it.code !in 0x21..0x7e || it == ';' }) return@forEach
+            if (fields.any { it.any(Char::isISOControl) } || fields[5].isBlank() || !COOKIE_NAME_REGEX.matches(fields[5]) || fields[6].any { it.code !in 0x21..0x7e || it == ';' }) return@forEach
             val encodedExpiry = fields[4].toLongOrNull() ?: return@forEach
             // 구형 Seal이 직접 내보낸 Chromium 시간 값도 같은 초 단위로 복구합니다.
             val expiry = if (encodedExpiry > MAX_UNIX_SECONDS) webViewExpiry(encodedExpiry) else encodedExpiry
@@ -52,4 +54,22 @@ object CookieRules {
     /** 다른 사이트·하위 호스트·경로·HTTP에 쿠키가 섞이지 않게 실제 요청 URL로 제한합니다. */
     fun header(content: String, url: HttpUrl): Map<String, String> = parse(content).filter { it.matches(url) }
         .sortedWith(compareBy<Cookie> { it.path.length }.thenBy { it.domain.length }).associate { it.name to it.value }
+
+    /** WebView `CookieManager.getCookie(url)`의 단일 헤더 문자열을 안전한 키-값 맵으로 파싱합니다. */
+    fun parseHeader(header: String?): Map<String, String> {
+        if (header.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        header.split(';').forEach { part ->
+            val trimmed = part.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) return@forEach
+            val name = trimmed.substring(0, eq).trim()
+            val value = trimmed.substring(eq + 1).trim()
+            if (name.isNotEmpty() && COOKIE_NAME_REGEX.matches(name) &&
+                value.none { it.isISOControl() || it == ';' }) {
+                result[name] = value
+            }
+        }
+        return result
+    }
 }
