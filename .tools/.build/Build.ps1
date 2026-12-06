@@ -16,6 +16,26 @@ if (-not $Tasks) { $Tasks = @($PortableProject.BuildTask) }
 # 다른 실행 권한으로 시작한 데몬을 재사용하지 않으며 프로젝트 캐시는 .tools 아래에 둡니다.
 $options = @('--no-daemon', '--console=plain', '--max-workers=2', '-Pkotlin.compiler.execution.strategy=in-process', '--project-cache-dir', "$ProjectRoot/.tools/gradle-project-cache")
 if ($Offline) { $options += '--offline' }
+<#
+.SYNOPSIS
+Configuration Cache 재사용 시 루트 build/에 생성되는 Gradle Problems 리포트를 .tools/build/root로 옮기고 빈 디렉터리를 정리합니다.
+#>
+function Move-GradleProblemsReport {
+    param([string]$Root)
+    $strayProblems = Join-Path $Root 'build\reports\problems'
+    if (-not (Test-Path -LiteralPath $strayProblems)) { return }
+    $targetProblems = Join-Path $Root '.tools\build\root\reports\problems'
+    New-Item -ItemType Directory -Path $targetProblems -Force | Out-Null
+    Get-ChildItem -LiteralPath $strayProblems -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        Move-Item -LiteralPath $_.FullName -Destination (Join-Path $targetProblems $_.Name) -Force
+    }
+    foreach ($dir in @($strayProblems, (Join-Path $Root 'build\reports'), (Join-Path $Root 'build'))) {
+        if ((Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $dir -Force
+        }
+    }
+}
+
 Push-Location $ProjectRoot
 try {
     $ErrorActionPreference = 'Continue'
@@ -29,4 +49,7 @@ try {
         Where-Object { $_.Extension -in '.apk', '.aab' -and $_.LastWriteTimeUtc -ge $buildStartedUtc })
     $outputs | ForEach-Object { Write-Host "빌드 결과: $($_.FullName)" }
     if (-not $outputs) { Write-Host '새로 생성된 APK가 없습니다. 변경 없는 작업의 기존 결과는 해당 출력 폴더에서 확인하세요.' }
-} finally { Pop-Location }
+} finally {
+    Move-GradleProblemsReport -Root $ProjectRoot
+    Pop-Location
+}
