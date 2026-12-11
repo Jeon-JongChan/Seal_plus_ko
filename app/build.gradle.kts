@@ -27,7 +27,8 @@ val abiFilterList = (properties["ABI_FILTERS"] as String).split(';')
 
 val abiCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86" to 3, "x86_64" to 4)
 
-val baseVersionName = currentVersion.name
+// 기존 릴리즈 태그(2.0.0-alpha.6.x) 규칙에 맞춰 다음 배포 버전을 지정합니다.
+val baseVersionName = "2.0.0-alpha.6.3"
 
 android {
     compileSdk = 35
@@ -56,7 +57,7 @@ android {
         minSdk = 24
         targetSdk = 35
         // 표시 버전과 독립된 번호를 올려 이전 2.0 개발판 APK보다 낮아지지 않게 합니다.
-        versionCode = 200_000_160
+        versionCode = 200_000_170
 
         versionName = baseVersionName
         vectorDrawables { useSupportLibrary = true }

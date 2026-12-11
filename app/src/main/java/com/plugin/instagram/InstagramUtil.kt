@@ -176,17 +176,23 @@ object InstagramUtil {
                 .header("X-Requested-With", "XMLHttpRequest")
                 // 실제 세션에서 받지 않은 claim을 보내면 유효한 로그인 쿠키도 거부될 수 있습니다.
                 .header("Accept", "*/*")
+                // Fetch Metadata 헤더가 없으면 인스타그램 API가 JSON 대신 200 HTML 셸을 반환합니다.
+                .header("Sec-Fetch-Dest", "empty")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Site", "same-origin")
                 .apply {
                     if (graphql) {
                         header("X-FB-Friendly-Name", "PolarisLoggedOutDesktopWWWPostRootContentQuery")
                         parameters["lsd"]?.takeIf { it.isNotBlank() }?.let { header("X-FB-LSD", it) }
                     }
-                    if (post)
+                    if (post) {
+                        header("Origin", "https://www.instagram.com")
                         post(
                             FormBody.Builder()
                                 .apply { parameters.forEach { (key, value) -> add(key, value) } }
                                 .build()
                         )
+                    }
                     if (cookie.isNotEmpty())
                         header(
                             "Cookie",
