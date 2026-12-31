@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 CACHE = ROOT / ".tools/.build/cache/person-calibration"
 ASSETS = ROOT / "app/src/main/assets"
 FILES = {

@@ -3,6 +3,7 @@
 /gradle-cache/
 /android-user/
 /avd/
+/artifacts/
 /logs/
 /tmp/
 /relocation-check/

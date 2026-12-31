@@ -5,7 +5,7 @@ import com.plugin.instagram.InstagramUtil
 import com.junkfood.seal.util.*
 import com.junkfood.seal.App
 import com.junkfood.seal.R
-import java.net.URI
+import com.plugin.compatibility.MediaRules
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,15 +18,7 @@ import okio.ByteString.Companion.toByteString
 /** 틱톡 공개 게시물의 이미지 목록만 보완하고 영상은 기존 엔진으로 처리합니다. */
 object TikTokUtil {
     /** 공식 게시물·공유 링크만 자동 분석 대상으로 허용합니다. */
-    fun accepts(url: String): Boolean = runCatching {
-        val uri = URI(url)
-        uri.scheme in setOf("http", "https") && uri.userInfo == null && uri.port in setOf(-1, 80, 443) &&
-            when (uri.host?.lowercase()) {
-                "vm.tiktok.com", "vt.tiktok.com" -> uri.path.orEmpty().trim('/').isNotEmpty()
-                "www.tiktok.com", "tiktok.com" -> Regex("^/(?:@[^/]+|share)/(?:video|photo)/[0-9]+/?$").matches(uri.path.orEmpty()) || uri.path.orEmpty().startsWith("/t/")
-                else -> false
-            }
-    }.getOrDefault(false)
+    fun accepts(url: String): Boolean = MediaRules.acceptsTikTok(url)
 
     /** 이미지 저장에 필요한 틱톡 CDN만 허용하며 유사 도메인과 인증 정보는 거부합니다. */
     fun safeMediaUrl(url: String): Boolean = runCatching {
@@ -134,7 +126,9 @@ object TikTokUtil {
                 ?: return@mapIndexedNotNull null
             InstagramMedia("$id${index.toString().padStart(3, '0')}", postUrl, source, source, true, title, author,
                 carousel = images.size > 1, width = image.text("imageWidth").toIntOrNull() ?: 0,
-                height = image.text("imageHeight").toIntOrNull() ?: 0, platform = "tiktok")
+                height = image.text("imageHeight").toIntOrNull() ?: 0, platform = "tiktok",
+                // 선택에서 빠지거나 재시도한 사진이 있어도 원본 게시물의 위치를 유지합니다.
+                pageIndex = index, pageCount = images.size)
         }
         val video = item.obj("video")
         val source = video.text("playAddr").ifBlank { video.text("downloadAddr") }

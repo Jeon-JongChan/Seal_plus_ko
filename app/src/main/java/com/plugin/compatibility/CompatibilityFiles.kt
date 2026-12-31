@@ -36,10 +36,14 @@ object CompatibilityFiles {
     /** 폴더 구조를 유지하며 SAF로 복사하고 모든 파일 검증이 성공한 경우에만 임시 원본을 정리합니다. */
     fun moveFilesToSdcard(tempPath: File, sdcardUri: String): Result<List<String>> {
         val uriList = mutableListOf<String>()
+        val transferred = mutableListOf<File>()
         val res =
             tempPath.runCatching {
-                walkTopDown().forEach {
+                walkTopDown().onFail { _, error -> throw error }.forEach {
                     if (it.isDirectory || it.name.endsWith(".part")) return@forEach
+                    val expectedLength = it.length()
+                    val modified = it.lastModified()
+                    check(it.isFile && expectedLength > 0) { "옮길 파일이 비어 있거나 읽을 수 없습니다." }
                     var parent =
                         androidx.documentfile.provider.DocumentFile.fromTreeUri(
                             context,
@@ -65,27 +69,40 @@ object CompatibilityFiles {
                             ".seal-${it.name}.part",
                         ) ?: error(com.junkfood.seal.App.context.getString(R.string.loc_storage_file_create_failed))
 
-                    val expectedLength = it.length()
-                    it.inputStream().use { input ->
-                        val output =
-                            context.contentResolver.openOutputStream(destUri)
-                                ?: error(com.junkfood.seal.App.context.getString(R.string.loc_storage_file_open_failed))
-                        output.use { stream ->
-                            check(input.copyTo(stream) == expectedLength) { com.junkfood.seal.App.context.getString(R.string.loc_storage_size_verify_failed) }
+                    val resolver = context.contentResolver
+                    val finalUri = try {
+                        it.inputStream().use { input ->
+                            val output = resolver.openOutputStream(destUri)
+                                ?: error(context.getString(R.string.loc_storage_file_open_failed))
+                            output.use { stream ->
+                                check(input.copyTo(stream) == expectedLength) { context.getString(R.string.loc_storage_size_verify_failed) }
+                            }
                         }
+                        check(DocumentFile.fromSingleUri(context, destUri)?.length() == expectedLength &&
+                            it.length() == expectedLength && it.lastModified() == modified) {
+                            context.getString(R.string.loc_storage_size_mismatch)
+                        }
+                        // 단일 문서는 renameTo를 지원하지 않으며 공급자가 이름 변경 후 새 URI를 줄 수 있습니다.
+                        check(parent.findFile(it.name) == null) { context.getString(R.string.loc_storage_name_conflict, it.name) }
+                        DocumentsContract.renameDocument(resolver, destUri, it.name)
+                            ?: error(context.getString(R.string.loc_storage_rename_failed))
+                    } catch (failure: Exception) {
+                        // 이번 복사에서 만든 임시 문서만 정리하고 로컬 원본과 최초 오류를 유지합니다.
+                        runCatching { DocumentsContract.deleteDocument(resolver, destUri) }
+                            .onFailure(failure::addSuppressed)
+                        throw failure
                     }
-                    val stored =
-                        androidx.documentfile.provider.DocumentFile.fromSingleUri(context, destUri)
-                    check(stored?.length() == expectedLength) { com.junkfood.seal.App.context.getString(R.string.loc_storage_size_mismatch) }
-                    // 실패한 복사본은 완성 파일명으로 노출하지 않아 중복 검사에서 제외됩니다.
-                    check(parent.findFile(it.name) == null && stored!!.renameTo(it.name)) {
-                        com.junkfood.seal.App.context.getString(R.string.loc_storage_rename_failed)
-                    }
-                    uriList.add(stored.uri.toString())
+                    uriList.add(finalUri.toString())
+                    transferred.add(it)
                 }
+                check(uriList.isNotEmpty()) { "SD 카드로 옮길 완료 파일이 없습니다." }
                 uriList
             }
-        if (res.isSuccess) tempPath.deleteRecursively()
+        if (res.isSuccess) {
+            // 진행 중인 .part와 탐색 후 추가된 파일은 남기고 비어 있는 폴더만 제거합니다.
+            transferred.forEach { it.delete() }
+            tempPath.walkBottomUp().filter { it.isDirectory }.forEach { it.delete() }
+        }
         return res
     }
 

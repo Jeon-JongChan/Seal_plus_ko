@@ -9,6 +9,10 @@ $BuildRoot = $PSScriptRoot
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $BuildRoot)
 # 프로젝트 설정은 한 파일에서 읽고 생성 자료는 공용 로컬 폴더에 둡니다.
 $PortableProject = Import-PowerShellDataFile -LiteralPath (Join-Path $BuildRoot 'Project.psd1')
+# 기존 API 35 가상 기기를 유지하고 컴파일 플랫폼만 Gradle 설정과 맞춥니다.
+$sdkSetting = Select-String -LiteralPath (Join-Path $ProjectRoot 'gradle.properties') -Pattern '^seal\.compileSdk=(\d+)$'
+if (@($sdkSetting).Count -ne 1) { throw 'gradle.properties의 seal.compileSdk 설정을 확인하세요.' }
+$CompileSdk = $sdkSetting.Matches[0].Groups[1].Value
 $LogRoot = Join-Path $BuildRoot $PortableProject.LogDirectory
 $env:JAVA_HOME = Join-Path $BuildRoot 'tools/jdk'
 $env:ANDROID_HOME = Join-Path $BuildRoot 'tools/android-sdk'

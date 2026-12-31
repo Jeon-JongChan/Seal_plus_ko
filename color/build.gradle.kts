@@ -13,7 +13,7 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8) }
 }
 android {
-    compileSdk = 35
+    compileSdk = providers.gradleProperty("seal.compileSdk").get().toInt()
     defaultConfig {
         minSdk = 21
     }

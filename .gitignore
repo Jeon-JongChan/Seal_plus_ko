@@ -16,15 +16,12 @@ build/
 !.tools/.build/.gitignore
 !.tools/.build/Environment.ps1
 !.tools/.build/Project.psd1
-!.tools/.build/Setup-Portable.ps1
-!.tools/.build/native/
 !.tools/.build/Setup.ps1
 !.tools/.build/Build.ps1
-!.tools/.build/Emulator.ps1
 !.tools/.build/Start-App.ps1
 !.tools/.build/README.md
-!.tools/.build/Calibrate-Person.py
-!.tools/.build/Prepare-PersonModels.py
+!.tools/.build/native/
+!.tools/.build/scripts/
 /.tools/.build/.test/
 .graphify/
 .codex

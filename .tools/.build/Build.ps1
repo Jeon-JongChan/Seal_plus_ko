@@ -4,7 +4,7 @@
 #>
 param([switch]$Offline, [Parameter(ValueFromRemainingArguments=$true)][string[]]$Tasks)
 . "$PSScriptRoot/Environment.ps1"
-if (-not (Test-Path "$env:JAVA_HOME/bin/javac.exe") -or -not (Test-Path "$env:ANDROID_HOME/platforms/android-$($PortableProject.ApiLevel)/android.jar")) {
+if (-not (Test-Path "$env:JAVA_HOME/bin/javac.exe") -or -not (Test-Path "$env:ANDROID_HOME/platforms/android-$CompileSdk/android.jar")) {
     if ($Offline) { throw '오프라인 환경에 도구가 없습니다. .tools/.build/Setup.ps1을 먼저 실행하세요.' }
     & "$PSScriptRoot/Setup.ps1"
 }
@@ -12,7 +12,10 @@ if ((Test-Path "$PSScriptRoot/native/rife/Build.ps1") -and -not (Test-Path "$PSS
     if ($Offline) { throw 'RIFE JNI가 없습니다. .tools/.build/native/rife/Build.ps1을 먼저 실행하세요.' }
     & "$PSScriptRoot/native/rife/Build.ps1"
 }
-if (-not $Tasks) { $Tasks = @($PortableProject.BuildTask) }
+if (-not $Tasks) {
+    # 실기기와 x86_64 에뮬레이터에서 함께 설치할 수 있는 디버그 APK 하나를 만들고 명시한 작업은 그대로 둡니다.
+    $Tasks = @($PortableProject.BuildTask, '-PnoSplits', '-PABI_FILTERS=arm64-v8a;x86_64')
+}
 # 다른 실행 권한으로 시작한 데몬을 재사용하지 않으며 프로젝트 캐시는 .tools 아래에 둡니다.
 $options = @('--no-daemon', '--console=plain', '--max-workers=2', '-Pkotlin.compiler.execution.strategy=in-process', '--project-cache-dir', "$ProjectRoot/.tools/gradle-project-cache")
 if ($Offline) { $options += '--offline' }

@@ -109,7 +109,7 @@ Windows PowerShell에서 프로젝트 루트를 기준으로 실행합니다. �
 Run the following from the project root in Windows PowerShell. Initial setup requires network access and acceptance of the Android SDK licenses.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Setup-Portable.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Setup.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1
 ```
 

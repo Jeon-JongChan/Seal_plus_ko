@@ -4,7 +4,7 @@ Windows x64용 JDK·Android SDK·Gradle을 프로젝트 안에 준비합니다. 
 
 ## 프로젝트 설정
 
-`Project.psd1`에서 작업·패키지명·SDK·출력 경로를 지정합니다. 현재 프로젝트는 Generic Debug를 사용합니다.
+`Project.psd1`에서 작업·패키지명·가상 기기·출력 경로를 지정합니다. 컴파일 플랫폼은 `gradle.properties`의 `seal.compileSdk`로 설정합니다. 현재 프로젝트는 Generic Debug를 사용합니다.
 
 빌드 시 도구나 RIFE JNI가 없으면 준비 스크립트를 실행합니다. 오프라인에서는 누락 항목을 안내합니다.
 
@@ -14,8 +14,8 @@ Windows x64용 JDK·Android SDK·Gradle을 프로젝트 안에 준비합니다. 
 
 ```powershell
 # 도구가 없는 새 환경에서 구성합니다. SDK 라이선스 동의 및 최초 다운로드가 필요합니다.
-powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Setup-Portable.ps1 -Emulator
-# 옵션이 없으면 앱 APK만 생성합니다.
+powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Setup.ps1 -Emulator
+# 옵션이 없으면 arm64-v8a·x86_64 통합 디버그 APK 하나를 생성합니다.
 powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1 -Offline :app:assembleGenericRelease
 powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Start-App.ps1
@@ -28,7 +28,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Start-App.ps1
 | `tools/` | 공용 JDK·Android SDK·ADB·에뮬레이터 도구 |
 | `gradle-cache/` | 공유 가능한 Gradle 배포본·의존성 캐시. 새 의존성은 추가 다운로드가 필요합니다. |
 | `downloads/` | 도구 설치 아카이브. 도구가 이미 있으면 복사는 선택 사항입니다. |
-| `*.ps1`, `Project.psd1` | 공용 설치·환경·빌드·실행 스크립트 |
+| `*.ps1`, `Project.psd1`, `scripts/` | 공용 설치·환경·빌드·실행 스크립트 및 모델 준비 유틸 |
 | `native/rife/` | 직접 작성한 JNI 연결·고정 버전 빌드 소스. 업로드 필요. |
 | `runtime/`, `cache/` | 생성 JNI·다운로드 SDK. 업로드 제외, 필요 시 재생성. |
 

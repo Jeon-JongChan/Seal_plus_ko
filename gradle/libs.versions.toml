@@ -1,16 +1,18 @@
 [versions]
-accompanist = "0.34.0"
+accompanist = "0.36.0"
 androidGradlePlugin = "8.13.2"
 androidxComposeBom = "2025.03.01"
-androidxCore = "1.15.0"
+androidxCore = "1.18.0"
+# 원본 WebViewPage가 참조하는 abc_action_mode_done은 Material 1.13부터 제공되지 않습니다.
 androidMaterial = "1.12.0"
+androidxDocumentFile = "1.1.0"
 androidxAppCompat = "1.7.1"
-androidxActivity = "1.10.1"
+androidxActivity = "1.13.1"
 graphics = "1.0.1"
-constraintLayout = "1.1.0"
+constraintLayout = "1.1.2"
 
-androidxLifecycle = "2.8.7"
-androidxNavigation = "2.8.9"
+androidxLifecycle = "2.10.0"
+androidxNavigation = "2.9.8"
 
 
 
@@ -22,7 +24,7 @@ kotlin = "2.4.21"
 coroutines = "1.11.0"
 datetime = "0.6.1"
 serialization = "1.13.0"
-okhttp = "5.3.2"
+okhttp = "5.4.0"
 
 room = "2.8.5"
 # Kotlin 2.4 및 AGP의 최신 KSP 연결 API를 지원합니다.
@@ -34,7 +36,7 @@ youtubedlAndroid = "0.18.1"
 mmkv = "1.3.16"
 # 32비트 기기 지원을 위해 1.3 계열을 유지합니다.
 
-koin = "4.1.1"
+koin = "4.2.2"
 
 ktfmt = "0.20.1"
 
@@ -42,6 +44,7 @@ ktfmt = "0.20.1"
 
 
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "androidxCore" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "androidxDocumentFile" }
 android-material = { group = "com.google.android.material", name = "material", version.ref = "androidMaterial" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidxAppCompat" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "androidxActivity" }

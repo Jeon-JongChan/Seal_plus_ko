@@ -15,6 +15,7 @@ object MediaRules {
     private val AV1_SKIP_CODECS = setOf("video/av01", "video/x-vnd.on2.vp9", "av1", "av01", "vp9", "vp09")
     private val HTTP_SCHEMES = setOf("http", "https")
     private val INSTAGRAM_HOSTS = setOf("instagram.com", "www.instagram.com")
+    private val TIKTOK_HOSTS = setOf("tiktok.com", "www.tiktok.com")
     private val STANDARD_PORTS = setOf(-1, 80, 443)
     private val SAVED_SOURCE_ID_REGEX = Regex("\\[([A-Za-z0-9_-]+)](?:[-_]av1)?\\.[^.]+$")
     private val INSTAGRAM_SHORTCODE_REGEX = Regex("^/(?:p|reel|tv)/([^/]+)/?$")
@@ -24,7 +25,6 @@ object MediaRules {
     private val INSTAGRAM_ACCOUNT_REGEX = Regex("[a-z0-9._]{1,30}")
     private val INSTAGRAM_RESERVED_NAMES = setOf(".", "..", "p", "reel", "reels", "tv", "accounts", "explore", "stories", "direct")
     private val IDENTITY_INSTAGRAM_REGEX = Regex("^/(p|reel|reels|tv)/[^/]+$")
-    private val IDENTITY_TIKTOK_REGEX = Regex("^/@[^/]+/(video|photo)/[0-9]+$")
 
     /** 얼굴 분류 결과 폴더와 모든 하위 경로를 다른 플러그인 작업에서 제외합니다. */
     fun isNoFacePath(path: String): Boolean {
@@ -66,14 +66,19 @@ object MediaRules {
         return Regex("(?<![A-Za-z0-9_-])${Regex.escape(id)}(?![A-Za-z0-9_-])")
             .containsMatchIn(listOf(uri.path, uri.query, uri.fragment).joinToString("/"))
     }
-    /** 공식 게시물·공유 링크만 자동 분석 대상으로 허용합니다. */
-    private fun acceptsTikTok(url: String): Boolean = runCatching {
+    /** 공유 주소와 작성자 주소에서 같은 게시물 번호를 사용하고 다른 사이트는 구분합니다. */
+    private fun isTikTokPost(uri: URI): Boolean =
+        uri.host?.lowercase() in TIKTOK_HOSTS &&
+            uri.userInfo == null && uri.port in STANDARD_PORTS && TIKTOK_ACCEPT_REGEX.matches(uri.path.orEmpty())
+
+    /** 대기열과 게시물 조회에서 같은 공식 게시물·공유 링크만 허용합니다. */
+    fun acceptsTikTok(url: String): Boolean = runCatching {
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return false
         val uri = URI(url)
         uri.scheme in HTTP_SCHEMES && uri.userInfo == null && uri.port in STANDARD_PORTS &&
             when (uri.host?.lowercase()) {
                 "vm.tiktok.com", "vt.tiktok.com" -> uri.path.orEmpty().trim('/').isNotEmpty()
-                "www.tiktok.com", "tiktok.com" -> TIKTOK_ACCEPT_REGEX.matches(uri.path.orEmpty()) || uri.path.orEmpty().startsWith("/t/")
+                in TIKTOK_HOSTS -> TIKTOK_ACCEPT_REGEX.matches(uri.path.orEmpty()) || uri.path.orEmpty().startsWith("/t/")
                 else -> false
             }
     }.getOrDefault(false)
@@ -512,7 +517,7 @@ object MediaRules {
                 }
                 host == "instagram.com" && IDENTITY_INSTAGRAM_REGEX.matches(path) ->
                     "instagram:${path.substringAfterLast('/')}"
-                host.endsWith("tiktok.com") && IDENTITY_TIKTOK_REGEX.matches(path) ->
+                isTikTokPost(uri) ->
                     "tiktok:${path.substringAfterLast('/')}"
                 else -> "$host$path?${uri.rawQuery.orEmpty()}"
             }

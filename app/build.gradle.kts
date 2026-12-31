@@ -31,7 +31,7 @@ val abiCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86" to 3, "x86_64" 
 val baseVersionName = "2.0.0-alpha.6.3"
 
 android {
-    compileSdk = 35
+    compileSdk = providers.gradleProperty("seal.compileSdk").get().toInt()
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_1_8
         targetCompatibility = JavaVersion.VERSION_1_8
@@ -209,6 +209,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-media-effect-enhancement:16.0.0-beta04")
 
     implementation(libs.bundles.core)
+    implementation(libs.androidx.documentfile)
 
     implementation(libs.androidx.lifecycle.runtimeCompose)
 
@@ -218,6 +219,7 @@ dependencies {
 
     implementation(libs.coil.kt.compose)
 
+    implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.koin.android)

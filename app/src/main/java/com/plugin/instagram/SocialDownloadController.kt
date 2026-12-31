@@ -108,8 +108,7 @@ class SocialDownloadController(
                 ) && (!action.preferences.extractAudio || !it.image)
             }
             .distinctBy { it.id }
-            .map { media -> media.copy(pageCount = maxOf(media.pageCount,
-                action.items.count { com.plugin.compatibility.MediaRules.identity(it.postUrl) == com.plugin.compatibility.MediaRules.identity(media.postUrl) })) }
+            // 두 플랫폼 모두 원본 순번과 전체 개수를 제공하므로 선택 목록에서 다시 세지 않습니다.
             .associate { media ->
                 val info = media.videoInfo()
                 val task = Task(media.postUrl, Task.TypeInfo.SocialMedia(media), action.preferences)

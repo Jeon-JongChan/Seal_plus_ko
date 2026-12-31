@@ -1,6 +1,9 @@
 ﻿<#
 .SYNOPSIS
-공식 Windows x64 JDK와 Android CLI를 프로젝트 안에 준비하고 선택적으로 에뮬레이터를 설치합니다.
+공식 Windows x64 JDK·Android SDK·Gradle Wrapper를 프로젝트 안에 준비하고 선택적으로 에뮬레이터를 설치합니다.
+.DESCRIPTION
+-Emulator를 지정하면 에뮬레이터와 API 35 이미지도 설치합니다. 재실행 시 기존 도구를 재사용합니다.
+SDK 라이선스에 동의하고 설치하며 시스템 환경 변수는 변경하지 않습니다.
 #>
 param([switch]$Emulator)
 . "$PSScriptRoot/Environment.ps1"
@@ -47,10 +50,24 @@ $ErrorActionPreference = 'Continue'
 1..100 | ForEach-Object { 'y' } | & $sdkManager "--sdk_root=$env:ANDROID_HOME" --licenses 2>&1 | Select-Object -Last 15
 $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) { throw 'SDK 라이선스 처리에 실패했습니다.' }
-$packages = @('platform-tools', "platforms;android-$($PortableProject.ApiLevel)", "build-tools;$($PortableProject.BuildToolsVersion)")
+$packages = @('platform-tools', "platforms;android-$CompileSdk", "build-tools;$($PortableProject.BuildToolsVersion)")
 if ($Emulator) { $packages += @('emulator', "system-images;android-$($PortableProject.ApiLevel);google_apis;x86_64") }
 $ErrorActionPreference = 'Continue'
 & $sdkManager "--sdk_root=$env:ANDROID_HOME" --install @packages 2>&1 | Tee-Object -FilePath "$LogRoot/setup.log" | Select-Object -Last 30
 $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE -ne 0) { throw 'Android SDK 설치에 실패했습니다.' }
+
+Push-Location $ProjectRoot
+try {
+    # 프로젝트 Wrapper로 고정된 Gradle을 준비하고 실제 실행 가능 여부를 확인합니다.
+    $ErrorActionPreference = 'Continue'
+    & "$ProjectRoot/gradlew.bat" --version --console=plain 2>&1 |
+        Tee-Object -FilePath "$LogRoot/gradle-setup.log" | Select-Object -Last 30
+    $gradleExitCode = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($gradleExitCode -ne 0) { throw "Gradle 준비에 실패했습니다 ($gradleExitCode)." }
+} finally { Pop-Location }
+
 Write-Output '포터블 빌드 환경 준비 완료.'
+Write-Output 'APK 빌드: powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Build.ps1'
+Write-Output '에뮬레이터·앱 실행: powershell -NoProfile -ExecutionPolicy Bypass -File .tools/.build/Start-App.ps1'
