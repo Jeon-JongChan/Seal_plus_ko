@@ -34,6 +34,11 @@ import com.plugin.compatibility.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** 같은 이름의 고정 경로와 공통 폴더를 버튼에서도 구별합니다. */
+@Composable
+private fun DownloadFolder.buttonLabel(): String =
+    if (common) stringResource(R.string.download_folder_common_label, label) else label
+
 /** 등록한 폴더만 한 줄 메뉴로 제공하고 선택하지 않으면 원래 저장 규칙을 사용합니다. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -46,9 +51,9 @@ fun DownloadFolderSelector(preferences: DownloadPreferences, onUpdate: (Download
     val result by produceState<Result<List<DownloadFolder>>?>(null, roots, opened, configuredQuick) {
         value = withContext(Dispatchers.IO) { runCatching {
             // 닫힌 메뉴는 퀵 폴더만 확인하며 전체 SAF 목록은 사용자가 메뉴를 열 때 조회합니다.
-            (if (opened) DownloadFolders.registered() else listOfNotNull(configuredQuick)).filter {
-            runCatching { DownloadFolders.validate(it, preferences) }.isSuccess
-        } } }
+            val folders = if (opened) DownloadFolders.registered() else listOfNotNull(configuredQuick)
+            folders.filter { DownloadFolders.selectable(it, preferences) }
+        } }
     }
     val quick = result?.getOrNull()?.firstOrNull { it == configuredQuick }
     val viewConfiguration = LocalViewConfiguration.current
@@ -78,9 +83,9 @@ fun DownloadFolderSelector(preferences: DownloadPreferences, onUpdate: (Download
                 Row(Modifier.height(FilterChipDefaults.Height).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Folder, null, Modifier.size(18.dp))
-                    Text(if (preferences.selectedFolder != null && preferences.selectedFolder != quick) preferences.selectedFolder!!.label
-                        else if (quick != null) stringResource(R.string.download_folder_quick_label, quick.label)
-                        else preferences.selectedFolder?.label ?: stringResource(R.string.plugin_download_folders),
+                    Text(if (preferences.selectedFolder != null && preferences.selectedFolder != quick) preferences.selectedFolder!!.buttonLabel()
+                        else if (quick != null) stringResource(R.string.download_folder_quick_label, quick.buttonLabel())
+                        else stringResource(R.string.plugin_download_folders),
                         maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.labelLarge)
                 }
@@ -90,10 +95,24 @@ fun DownloadFolderSelector(preferences: DownloadPreferences, onUpdate: (Download
             DropdownMenuItem(text = { Text(stringResource(R.string.download_folder_default)) }, onClick = {
                 onUpdate(preferences.copyPluginOptions(selectedFolder = null)); opened = false
             })
-            result?.getOrNull().orEmpty().forEach { folder ->
-                DropdownMenuItem(text = { Column { Text(folder.label); Text(folder.rootLabel, style = MaterialTheme.typography.labelSmall) } }, onClick = {
-                    onUpdate(preferences.copyPluginOptions(selectedFolder = folder)); opened = false
-                })
+            val folders = result?.getOrNull().orEmpty()
+            val (shared, regular) = folders.partition { it.common }
+            listOf(shared, regular).forEach { entries ->
+                if (entries.isEmpty()) return@forEach
+                val common = entries.first().common
+                if (shared.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(stringResource(if (common) R.string.download_folder_common else R.string.download_folder_regular),
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
+                }
+                entries.forEach { folder ->
+                    DropdownMenuItem(text = { Column {
+                        Text(folder.label)
+                        if (!common) Text(folder.rootLabel, style = MaterialTheme.typography.labelSmall)
+                    } }, onClick = {
+                        onUpdate(preferences.copyPluginOptions(selectedFolder = folder)); opened = false
+                    })
+                }
             }
             if (result?.isFailure == true) DropdownMenuItem(text = { Text(result?.exceptionOrNull()?.message.orEmpty()) }, enabled = false, onClick = {})
             if (result?.getOrNull()?.isEmpty() == true) DropdownMenuItem(text = { Text(stringResource(R.string.download_folder_empty)) }, enabled = false, onClick = {})

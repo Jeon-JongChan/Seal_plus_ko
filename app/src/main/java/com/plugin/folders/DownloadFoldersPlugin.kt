@@ -18,7 +18,7 @@ import com.plugin.PluginId
 import com.plugin.compatibility.*
 import com.plugin.ui.DownloadFolderPicker
 
-/** 기본 디렉터리 안의 기존 폴더를 다운로드창의 선택 목록에 등록합니다. */
+/** 고정 경로와 자동 저장 경로에 붙일 공통 폴더 이름을 관리합니다. */
 object DownloadFoldersPlugin : FeaturePlugin() {
     override val id = PluginId.FOLDERS
     override val route = "download_folders"
@@ -34,6 +34,7 @@ object DownloadFoldersPlugin : FeaturePlugin() {
         var error by remember { mutableStateOf(loaded.exceptionOrNull()?.message.orEmpty()) }
         var quickKey by remember { mutableStateOf(runCatching { DownloadFolders.quick()?.key }.getOrNull()) }
         var opened by remember { mutableStateOf(false) }
+        var addingCommon by remember { mutableStateOf(false) }
         var holdMillis by remember { mutableIntStateOf(PluginPreferences.quickFolderHoldMillis) }
         val preferences = remember { createPluginPreferences() }
         /** 저장에 성공한 경우에만 화면의 등록 목록을 교체합니다. */
@@ -51,13 +52,17 @@ object DownloadFoldersPlugin : FeaturePlugin() {
                         onValueChangeFinished = { PluginPreferences.quickFolderHoldMillis = holdMillis })
                 }
                 item { FilledTonalButton(enabled = loaded.isSuccess, onClick = { opened = true }) { Text(stringResource(R.string.download_folder_add)) } }
+                item { FilledTonalButton(enabled = loaded.isSuccess, onClick = { addingCommon = true }) {
+                    Text(stringResource(R.string.download_folder_common_add))
+                } }
                 if (error.isNotBlank()) item { Text(error, color = MaterialTheme.colorScheme.error) }
                 if (folders.isEmpty()) item { Text(stringResource(R.string.download_folder_empty)) }
                 items(folders, key = { it.key }) { folder ->
                     OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
                         Text(folder.label, style = MaterialTheme.typography.titleSmall)
-                        Text(folder.rootLabel, style = MaterialTheme.typography.bodySmall)
-                        if (folder.root !in DownloadFolders.roots(preferences)) Text(stringResource(R.string.download_folder_root_changed), color = MaterialTheme.colorScheme.error)
+                        Text(if (folder.common) stringResource(R.string.download_folder_common) else folder.rootLabel,
+                            style = MaterialTheme.typography.bodySmall)
+                        if (!folder.common && folder.root !in DownloadFolders.roots(preferences)) Text(stringResource(R.string.download_folder_root_changed), color = MaterialTheme.colorScheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                             FilterChip(selected = quickKey == folder.key, onClick = {
                                 runCatching { DownloadFolders.setQuick(if (quickKey == folder.key) null else folder) }
@@ -73,5 +78,27 @@ object DownloadFoldersPlugin : FeaturePlugin() {
         if (opened) DownloadFolderPicker(preferences, onDismiss = { opened = false }, onSelect = {
             save((folders + it).distinct()); opened = false
         })
+        if (addingCommon) {
+            var name by remember { mutableStateOf("") }
+            val folder = DownloadFolders.common(name)
+            val duplicate = folders.any { it.common && it.relative.equals(name, ignoreCase = true) }
+            AlertDialog(onDismissRequest = { addingCommon = false },
+                title = { Text(stringResource(R.string.download_folder_common_add)) },
+                text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.download_folder_common_hint))
+                    OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true,
+                        label = { Text(stringResource(R.string.download_folder_name)) },
+                        isError = name.isNotEmpty() && (folder == null || duplicate))
+                    if (duplicate || (name.isNotEmpty() && folder == null)) {
+                        Text(stringResource(if (duplicate) R.string.download_folder_duplicate else R.string.download_folder_invalid),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                } },
+                confirmButton = { TextButton(enabled = folder != null && !duplicate, onClick = {
+                    if (folder != null) save(folders + folder)
+                    addingCommon = false
+                }) { Text(stringResource(R.string.add)) } },
+                dismissButton = { TextButton(onClick = { addingCommon = false }) { Text(stringResource(R.string.cancel)) } })
+        }
     }
 }

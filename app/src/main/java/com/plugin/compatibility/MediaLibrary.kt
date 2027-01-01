@@ -607,7 +607,8 @@ object MediaLibrary {
 
     /** 누락 파일 탐색에 사용할 이력·디스크 파일명 색인을 3초간 재사용합니다. */
     private fun resolveSnapshotFor(preferences: DownloadUtil.DownloadPreferences, roots: List<File>): ResolveSnapshot {
-        val selected = preferences.selectedFolder
+        // 완료 작업에는 공통 이름만 남으므로 고정 루트로 열지 않고 자동 저장 경로에서 찾습니다.
+        val selected = preferences.selectedFolder?.takeUnless { it.common }
         val key = "${TemporarySession.root.orEmpty()}|${preferences.sdcard}|${preferences.sdcardUri}|${selected?.root.orEmpty()}/${selected?.relative.orEmpty()}|${roots.joinToString(";") { it.absolutePath }}"
         val now = android.os.SystemClock.elapsedRealtime()
         resolveSnapshot?.takeIf { it.key == key && now - it.createdAt < RESOLVE_CACHE_MS }?.let { return it }
@@ -661,7 +662,10 @@ object MediaLibrary {
             // 이미 경로를 갱신한 이력은 이전 경로를 참조하는 완료 카드에서도 재사용합니다.
             if (source == null || (original.any { it.videoPath == path } && source != path)) return null
         }
-        val found = snapshot.diskFilesByName[name].orEmpty().distinct().filter { exists(it) }
+        val common = preferences.selectedFolder?.takeIf { it.common }
+        val found = snapshot.diskFilesByName[name].orEmpty().distinct().filter {
+            (common == null || common.relative in MediaRules.parentFolder(it).split('/')) && exists(it)
+        }
         return if (found.size == 1) found.single() else path.takeIf { found.isNotEmpty() }
     }
 

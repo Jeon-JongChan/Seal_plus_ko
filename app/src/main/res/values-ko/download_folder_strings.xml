@@ -3,6 +3,14 @@
     <string name="plugin_download_folders">저장폴더 목록</string>
     <string name="plugin_download_folders_desc">기본 다운로드 디렉터리와 그 하위의 기존 폴더를 등록합니다. 화질 폴더는 숨깁니다. 다운로드창에서 고르거나 기본 저장 규칙을 그대로 사용할 수 있습니다.</string>
     <string name="download_folder_default">기본 설정</string>
+    <string name="download_folder_common">공통 폴더</string>
+    <string name="download_folder_regular">일반 폴더</string>
+    <string name="download_folder_common_label">공통 · %1$s</string>
+    <string name="download_folder_common_add">공통 폴더 추가</string>
+    <string name="download_folder_name">폴더 이름</string>
+    <string name="download_folder_common_hint">자동 저장 경로마다 같은 이름의 하위 폴더를 사용합니다. 다운로드할 때 해당 경로에 폴더가 없으면 만듭니다.</string>
+    <string name="download_folder_duplicate">이미 등록한 공통 폴더입니다.</string>
+    <string name="download_folder_invalid">64자 이내의 폴더 이름 하나를 입력하세요. 경로 구분자, 화질 폴더 이름, 예약어는 사용할 수 없습니다.</string>
     <string name="download_folder_add">저장폴더 추가</string>
     <string name="download_folder_empty">플러그인 → 저장폴더 목록에서 폴더를 추가하세요.</string>
     <string name="download_folder_roots">기본 다운로드 디렉터리</string>

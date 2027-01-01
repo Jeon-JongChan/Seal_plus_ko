@@ -14,6 +14,7 @@ import com.plugin.compatibility.quality
 import com.plugin.compatibility.sourceQuality
 import com.plugin.compatibility.withStoredPluginOptions
 import com.plugin.compatibility.TemporarySession
+import com.plugin.compatibility.DownloadFolders
 import com.plugin.compatibility.downloadErrorReport
 import androidx.compose.runtime.snapshots.Snapshot
 
@@ -520,19 +521,25 @@ class PluginTaskEngine(private val appContext: Context) : PluginTaskDownloader, 
                         )
                     }
                 }
-                (if (type is TypeInfo.SocialMedia && type.media.image)
+                runCatching {
+                    // 혼합 게시물도 각 작업의 유형이 확정된 뒤에만 공통 폴더를 실제 경로로 바꿉니다.
+                    val mediaInfo = checkNotNull(info)
+                    val image = (type as? TypeInfo.SocialMedia)?.media?.takeIf { it.image }
+                    val destination = DownloadFolders.forDownload(preferences, mediaInfo, image != null)
+                    if (image != null)
                         // 정보 조회가 갱신한 CDN 주소를 사용해 대기열에 저장된 만료 주소로 되돌아가지 않습니다.
                         InstagramUtil.download(
-                            type.media.copy(url = info?.originalUrl?.takeIf { InstagramUtil.safeMediaUrl(it) } ?: type.media.url),
-                            preferences, id, callback,
-                        )
+                            image.copy(url = mediaInfo.originalUrl?.takeIf { InstagramUtil.safeMediaUrl(it) } ?: image.url),
+                            destination, id, callback,
+                        ).getOrThrow()
                     else
                         PluginDownloadUtil.downloadVideo(
-                            videoInfo = info,
+                            videoInfo = mediaInfo,
                             taskId = id,
-                            downloadPreferences = preferences,
+                            downloadPreferences = destination,
                             progressCallback = callback,
-                        ))
+                        ).getOrThrow()
+                }
                     .onSuccess { pathList ->
                         taskContext.ensureActive()
                         downloadState = Completed(pathList.firstOrNull(), pathList)

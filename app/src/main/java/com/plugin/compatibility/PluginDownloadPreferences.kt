@@ -89,7 +89,7 @@ val DownloadPreferences.websiteFolderTarget: Int get() = getRecord().websiteFold
 
 /** 원본 웹사이트 설정과 별도 적용 대상을 함께 검사합니다. */
 fun DownloadPreferences.useWebsiteFolder(image: Boolean): Boolean =
-    selectedFolder == null && subdirectoryExtractor && (websiteFolderTarget == 0 || websiteFolderTarget == if (image) 2 else 1)
+    selectedFolder?.common != false && subdirectoryExtractor && (websiteFolderTarget == 0 || websiteFolderTarget == if (image) 2 else 1)
 val DownloadPreferences.qualityThresholdMbps: Int get() = getRecord().qualityThresholdMbps
 val DownloadPreferences.transcodeAv1: Boolean get() = getRecord().transcodeAv1
 val DownloadPreferences.keepAv1Original: Boolean get() = getRecord().keepAv1Original

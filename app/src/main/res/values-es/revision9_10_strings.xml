@@ -3,6 +3,14 @@
     <string name="plugin_download_folders">Carpetas de destino</string>
     <string name="plugin_download_folders_desc">Registra carpetas existentes dentro de los directorios de descarga. Las carpetas de calidad se ocultan. Elige una carpeta o conserva las reglas predeterminadas.</string>
     <string name="download_folder_default">Ajustes predeterminados</string>
+    <string name="download_folder_common">Carpetas comunes</string>
+    <string name="download_folder_regular">Carpetas normales</string>
+    <string name="download_folder_common_label">Común · %1$s</string>
+    <string name="download_folder_common_add">Añadir carpeta común</string>
+    <string name="download_folder_name">Nombre de la carpeta</string>
+    <string name="download_folder_common_hint">Usa una subcarpeta con este nombre en cada destino automático. Se crea solo al descargar si aún no existe.</string>
+    <string name="download_folder_duplicate">Esta carpeta común ya está registrada.</string>
+    <string name="download_folder_invalid">Usa un solo nombre de hasta 64 caracteres. No se admiten nombres reservados ni de calidad.</string>
     <string name="download_folder_add">Añadir carpeta de destino</string>
     <string name="download_folder_empty">Añade carpetas en Complementos → Carpetas de destino.</string>
     <string name="download_folder_roots">Directorios de descarga configurados</string>

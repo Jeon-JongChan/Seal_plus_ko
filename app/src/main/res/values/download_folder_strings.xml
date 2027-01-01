@@ -3,6 +3,14 @@
     <string name="plugin_download_folders">Save folders</string>
     <string name="plugin_download_folders_desc">Register existing folders inside the configured download directories. Quality folders are hidden. Choose a folder in the download dialog, or keep the default rules.</string>
     <string name="download_folder_default">Default settings</string>
+    <string name="download_folder_common">Common folders</string>
+    <string name="download_folder_regular">Regular folders</string>
+    <string name="download_folder_common_label">Common · %1$s</string>
+    <string name="download_folder_common_add">Add common folder</string>
+    <string name="download_folder_name">Folder name</string>
+    <string name="download_folder_common_hint">Enter a name to use under each automatic save location. The folder is created only when needed and reused if it exists.</string>
+    <string name="download_folder_duplicate">This common folder is already registered.</string>
+    <string name="download_folder_invalid">Use a single valid folder name of up to 64 characters. Quality and reserved names are unavailable.</string>
     <string name="download_folder_add">Add save folder</string>
     <string name="download_folder_empty">Add folders in Plugins → Save folders.</string>
     <string name="download_folder_roots">Configured download directories</string>
