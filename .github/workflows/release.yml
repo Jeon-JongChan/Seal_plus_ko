@@ -160,7 +160,9 @@ jobs:
           } > keystore.properties
 
       - name: Build Generic Release APKs
-        run: ./gradlew :app:assembleGenericRelease --no-daemon
+        run: |
+          mkdir -p .tools/kotlin/sessions
+          ./gradlew :app:assembleGenericRelease --no-daemon
 
       - name: Clean up signing files
         if: always()
