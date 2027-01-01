@@ -25,3 +25,9 @@
 - PowerShell에서 Graphify 명령을 실행할 때마다 먼저 `$env:GRAPHIFY_OUT = ".tools/.graphify"`를 설정합니다. 이 설정은 현재 셸에만 적용됩니다.
 - 소스 변경 후 그래프를 갱신할 때도 같은 설정을 한 뒤 `graphify update .`를 실행합니다.
 - 출력, 캐시, 조회에 저장소 루트의 `.graphify/`, `graphify-out/`이나 전역 그래프 경로를 사용하지 않습니다.
+
+## 릴리스 버전 관리
+
+- 새 릴리스 배포 전에는 `app/build.gradle.kts`의 `baseVersionName`과 `versionCode`를 함께 올립니다.
+- `versionCode`에는 ABI별 오프셋(`+1`~`+4`)이 더해지므로 기존 값보다 최소 `+5` 이상(권장 `+10` 단위) 올립니다.
+- Git 태그는 `Seal-<baseVersionName>` 형식으로 맞춰 생성하며, `.github/workflows/release.yml`에서 태그와 `baseVersionName` 일치 여부를 사전 검증합니다.

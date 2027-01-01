@@ -1,0 +1,195 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'Seal-*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '릴리스 태그 이름 (비우면 app/build.gradle.kts의 baseVersionName으로 Seal-<버전> 생성)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Generic Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 빌드 전에 릴리스 태그와 app/build.gradle.kts의 baseVersionName 일치 여부를 먼저 검증합니다.
+      - name: Resolve & verify release tag
+        id: release-tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^val baseVersionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          if [ -z "$VERSION" ]; then
+            echo "::error::app/build.gradle.kts에서 baseVersionName을 찾지 못했습니다."
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG:-Seal-$VERSION}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          TAG_VERSION="${TAG#Seal-}"
+          TAG_VERSION="${TAG_VERSION#v}"
+          if [ "$TAG_VERSION" != "$VERSION" ]; then
+            echo "::error::릴리스 태그($TAG)와 app/build.gradle.kts의 baseVersionName($VERSION)이 일치하지 않습니다. 버전과 versionCode를 먼저 갱신하세요."
+            exit 1
+          fi
+
+          printf 'tag=%s\n' "$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Verify signing secrets
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          for name in SIGNING_KEYSTORE_BASE64 SIGNING_STORE_PASSWORD SIGNING_KEY_ALIAS SIGNING_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::필수 GitHub Secret($name)이 설정되지 않았습니다."
+              exit 1
+            fi
+          done
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: Restore cached RIFE JNI libraries
+        id: rife-cache
+        uses: actions/cache@v4
+        with:
+          path: .tools/.build/runtime/rife/jniLibs
+          key: rife-jni-${{ hashFiles('.tools/.build/native/rife/**') }}
+
+      # Prepare.ps1·Build.ps1과 동일한 고정 커밋·체크섬·CMake 옵션으로 Linux 러너에서 RIFE JNI를 빌드합니다.
+      - name: Build RIFE JNI libraries
+        if: steps.rife-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          NDK_VERSION="29.0.13846066"
+          CMAKE_VERSION="3.22.1"
+          RIFE_COMMIT="a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7"
+          NCNN_URL="https://github.com/Tencent/ncnn/releases/download/20260526/ncnn-20260526-android-vulkan.zip"
+          NCNN_SHA256="26909c92eed35afed4a966b5e9e503fcb0a529691ea3f910ec2c94a4fff52804"
+
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+
+          CACHE_DIR="$RUNNER_TEMP/rife-cache"
+          UPSTREAM_DIR="$CACHE_DIR/upstream"
+          NCNN_ZIP="$CACHE_DIR/ncnn-20260526-android-vulkan.zip"
+          NCNN_DIR="$CACHE_DIR/ncnn"
+          mkdir -p "$CACHE_DIR"
+
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/nihui/rife-ncnn-vulkan.git "$UPSTREAM_DIR"
+          git -C "$UPSTREAM_DIR" sparse-checkout set src LICENSE README.md --skip-checks
+          git -C "$UPSTREAM_DIR" checkout --quiet "$RIFE_COMMIT"
+          [ "$(git -C "$UPSTREAM_DIR" rev-parse HEAD)" = "$RIFE_COMMIT" ]
+
+          curl -fsSL "$NCNN_URL" -o "$NCNN_ZIP"
+          echo "$NCNN_SHA256  $NCNN_ZIP" | sha256sum -c -
+          unzip -q "$NCNN_ZIP" -d "$NCNN_DIR"
+
+          CMAKE="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin/cmake"
+          NINJA="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin/ninja"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+
+          for abi in arm64-v8a x86_64 armeabi-v7a x86; do
+            BUILD_DIR="$CACHE_DIR/build-$abi"
+            TARGET_DIR=".tools/.build/runtime/rife/jniLibs/$abi"
+            "$CMAKE" -S .tools/.build/native/rife -B "$BUILD_DIR" -G Ninja \
+              -DCMAKE_MAKE_PROGRAM="$NINJA" \
+              -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$abi" \
+              -DANDROID_PLATFORM=android-24 \
+              -DANDROID_STL=c++_static \
+              -DCMAKE_BUILD_TYPE=MinSizeRel \
+              -Dncnn_DIR="$NCNN_DIR/ncnn-20260526-android-vulkan/$abi/lib/cmake/ncnn" \
+              -DRIFE_SOURCE="$UPSTREAM_DIR/src"
+            "$CMAKE" --build "$BUILD_DIR" --parallel "$(nproc)"
+            mkdir -p "$TARGET_DIR"
+            cp "$BUILD_DIR/libseal_rife.so" "$TARGET_DIR/libseal_rife.so"
+            "$STRIP" --strip-unneeded "$TARGET_DIR/libseal_rife.so"
+          done
+
+      - name: Prepare release signing config
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+          # Java Properties 파서가 역슬래시를 이스케이프로 해석하지 않도록 보호합니다.
+          escape_prop() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
+          {
+            printf 'storeFile=%s\n' "$(escape_prop "$KEYSTORE_PATH")"
+            printf 'storePassword=%s\n' "$(escape_prop "$SIGNING_STORE_PASSWORD")"
+            printf 'keyAlias=%s\n' "$(escape_prop "$SIGNING_KEY_ALIAS")"
+            printf 'keyPassword=%s\n' "$(escape_prop "$SIGNING_KEY_PASSWORD")"
+          } > keystore.properties
+
+      - name: Build Generic Release APKs
+        run: ./gradlew :app:assembleGenericRelease --no-daemon
+
+      - name: Clean up signing files
+        if: always()
+        run: rm -f keystore.properties "$RUNNER_TEMP/release.keystore"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.release-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          APKS=(.tools/build/app/outputs/apk/generic/release/*.apk)
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "::error::생성된 릴리스 APK를 찾지 못했습니다."
+            exit 1
+          fi
+
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" =~ -(alpha|beta|rc) ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${APKS[@]}" --clobber
+          else
+            gh release create "$TAG" "${APKS[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "$TAG" \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
+          fi
